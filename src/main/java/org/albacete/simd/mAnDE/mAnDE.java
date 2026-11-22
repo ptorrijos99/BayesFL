@@ -282,7 +282,85 @@ public class mAnDE extends AbstractClassifier implements
 
         buildTrees();
 
+        ablateChildren();
+
         calculateTables_mSPnDEs();
+    }
+
+    /**
+     * Ablation of the child sets (n = 1 only): "none" keeps the variables adjacent in the trees,
+     * "random" gives each component the same number of children drawn at random among the
+     * non-constant attributes, and "mi" the same number of children taken from the top of the
+     * ranking of the attributes by their mutual information with the class.
+     */
+    private String childAblation = "none";
+
+    /** @param childAblation "none", "random" or "mi"; see {@link #childAblation}. */
+    public void setChildAblation(String childAblation) {
+        this.childAblation = childAblation;
+    }
+
+    private void ablateChildren() {
+        if (childAblation.equals("none") || n != 1 || mSPnDEs.isEmpty()) {
+            return;
+        }
+        int[] cand = splitCandidates(data, true);
+        Integer[] ranked = new Integer[cand.length];
+        for (int i = 0; i < cand.length; i++) ranked[i] = cand[i];
+        if (childAblation.equals("mi")) {
+            double[] mi = new double[data.numAttributes()];
+            for (int j : cand) mi[j] = classMutualInformation(j);
+            Arrays.sort(ranked, (a, b) -> Double.compare(mi[b], mi[a]));
+        } else if (!childAblation.equals("random")) {
+            throw new IllegalArgumentException("Unknown child ablation: " + childAblation);
+        }
+        for (java.util.Map.Entry<Object, mSPnDE> e : mSPnDEs.entrySet()) {
+            int xi = (Integer) e.getKey();
+            java.util.Set<Integer> children = e.getValue().getChildren();
+            int k = Math.min(children.size(), cand.length - 1);
+            children.clear();
+            if (childAblation.equals("mi")) {
+                for (int j = 0; j < ranked.length && children.size() < k; j++) {
+                    if (ranked[j] != xi) children.add(ranked[j]);
+                }
+            } else {
+                // Partial Fisher-Yates over the candidates, seeded by the super-parent
+                int[] pool = cand.clone();
+                java.util.Random rnd = new java.util.Random(1000003L * xi + numInstances);
+                int filled = 0;
+                for (int j = 0; j < pool.length && filled < k; j++) {
+                    int r = j + rnd.nextInt(pool.length - j);
+                    int t = pool[j]; pool[j] = pool[r]; pool[r] = t;
+                    if (pool[j] != xi) { children.add(pool[j]); filled++; }
+                }
+            }
+        }
+    }
+
+    /** I(X_j; C) on the discretised training data. */
+    private double classMutualInformation(int j) {
+        int[] x = column(j);
+        int[] c = column(data.classIndex());
+        int vx = Math.max(1, data.attribute(j).numValues());
+        int vc = data.classAttribute().numValues();
+        double[][] joint = new double[vx][vc];
+        double[] px = new double[vx];
+        double[] pc = new double[vc];
+        int m = x.length;
+        for (int i = 0; i < m; i++) {
+            joint[x[i]][c[i]]++;
+            px[x[i]]++;
+            pc[c[i]]++;
+        }
+        double mi = 0;
+        for (int a = 0; a < vx; a++) {
+            for (int b = 0; b < vc; b++) {
+                if (joint[a][b] > 0) {
+                    mi += joint[a][b] / m * Math.log(joint[a][b] * m / (px[a] * pc[b]));
+                }
+            }
+        }
+        return mi;
     }
 
     /**
@@ -734,7 +812,10 @@ public class mAnDE extends AbstractClassifier implements
             fold[i] = dealt[c]++ % STACK_FOLDS;
         }
 
+        boolean useFloat = STACK_FLOAT && !stack.startsWith("l1");
         double[][] x = new double[m][];
+        float[][] xf = useFloat ? new float[m][] : null;
+        int floatAverageHits = 0;
         double[] labels = new double[m];
         try {
             for (int f = 0; f < STACK_FOLDS; f++) {
@@ -761,6 +842,12 @@ public class mAnDE extends AbstractClassifier implements
                     if (continuous) currentNumericInstance = fullOriginal.get(i);
                     x[i] = stackFeatures(experts, foldNB, full.get(i), gaussNB ? fullOriginal.get(i) : full.get(i));
                     labels[i] = full.get(i).classValue();
+                    if (useFloat) {
+                        if (averageHit(x[i], (int) labels[i])) floatAverageHits++;
+                        xf[i] = new float[x[i].length];
+                        for (int j = 0; j < x[i].length; j++) xf[i][j] = (float) x[i][j];
+                        x[i] = null;
+                    }
                 }
             }
         } finally {
@@ -771,6 +858,10 @@ public class mAnDE extends AbstractClassifier implements
 
         de.bwaldvogel.liblinear.Linear.disableDebugOutput();
         boolean l1 = stack.startsWith("l1");
+        if (useFloat) {
+            fitStackFloat(xf, labels, floatAverageHits);
+            return;
+        }
         de.bwaldvogel.liblinear.SolverType solver = l1
                 ? de.bwaldvogel.liblinear.SolverType.L1R_LR : de.bwaldvogel.liblinear.SolverType.L2R_LR;
         de.bwaldvogel.liblinear.Parameter parameter = new de.bwaldvogel.liblinear.Parameter(solver, stackC, 0.01);
@@ -819,6 +910,46 @@ public class mAnDE extends AbstractClassifier implements
         }
         stackModel = l1 ? de.bwaldvogel.liblinear.Linear.train(problem, parameter)
                 : de.bwaldvogel.liblinear.DenseL2LR.train(x, labels, 1, parameter);
+    }
+
+    /**
+     * With -Dmande.stackFloat=true the L2 stacking problem is stored in float
+     * (DenseL2LRFloat), which halves its memory. Off by default: the double path is
+     * the one that reproduces liblinear bitwise.
+     */
+    private static final boolean STACK_FLOAT = Boolean.getBoolean("mande.stackFloat");
+
+    /** Whether the average of the components (as in the "auto" rule of fitStack) classifies a row right. */
+    private boolean averageHit(double[] row, int label) {
+        int nExperts = stackOrder.size();
+        double[] average = new double[classNumValues];
+        for (int e = 0; e <= nExperts; e++) {
+            double weight = e < nExperts ? 1.0 : getAddNB() * nExperts;
+            for (int c = 0; c < classNumValues; c++) {
+                average[c] += weight * Math.exp(row[e * classNumValues + c]);
+            }
+        }
+        return Utils.maxIndex(average) == label;
+    }
+
+    /** fitStack for the L2 regression with the rows stored in float (already converted, row by row). */
+    private void fitStackFloat(float[][] xf, double[] labels, int averageHits) {
+        int m = xf.length;
+        de.bwaldvogel.liblinear.Parameter parameter = new de.bwaldvogel.liblinear.Parameter(
+                de.bwaldvogel.liblinear.SolverType.L2R_LR, stackC, 0.01);
+        if (stack.endsWith("auto")) {
+            double[] predicted = new double[m];
+            de.bwaldvogel.liblinear.DenseL2LRFloat.crossValidation(xf, labels, 1, parameter, STACK_FOLDS, predicted);
+            int stackHits = 0;
+            for (int i = 0; i < m; i++) {
+                if (predicted[i] == labels[i]) stackHits++;
+            }
+            if (stackHits <= averageHits) {
+                stackModel = null;
+                return;
+            }
+        }
+        stackModel = de.bwaldvogel.liblinear.DenseL2LRFloat.train(xf, labels, 1, parameter);
     }
 
     /**
