@@ -225,7 +225,9 @@ public class ClassificationExperiment {
         // L1 ("-S1") or L2 ("-S2") logistic regression instead of averaged ("-A1", "-A2": only when that
         // regression beats the average in an internal cross-validation).
         // An optional "-B<b>" sets the bag size of the trees to b% of the training data (default 100).
-        java.util.regex.Matcher mini = java.util.regex.Pattern.compile("Mini([12])(-G)?(-[SA][12])?(-C[0-9.]+)?(-B[0-9.]+)?").matcher(algorithm);
+        // An optional "-chRand" or "-chMI" replaces the children of each component (n = 1) by as many
+        // random attributes or attributes with the highest mutual information with the class (ablation).
+        java.util.regex.Matcher mini = java.util.regex.Pattern.compile("Mini([12])(-G)?(-[SA][12])?(-C[0-9.]+)?(-B[0-9.]+)?(-ch(?:Rand|MI))?").matcher(algorithm);
         if (mini.matches()) {
             org.albacete.simd.mAnDE.mAnDE m = new org.albacete.simd.mAnDE.mAnDE();
             m.setN(Integer.parseInt(mini.group(1)));
@@ -240,6 +242,7 @@ public class ClassificationExperiment {
             }
             if (mini.group(3) != null) m.setStack((mini.group(3).endsWith("1") ? "l1" : "l2") + (mini.group(3).startsWith("-A") ? "auto" : ""));
             if (mini.group(4) != null) m.setStackC(Double.parseDouble(mini.group(4).substring(2)));
+            if (mini.group(6) != null) m.setChildAblation(mini.group(6).equals("-chMI") ? "mi" : "random");
             classifier = m;
         }
 
