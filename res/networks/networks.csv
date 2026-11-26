@@ -110,7 +110,7 @@ bnrep_fluids3,bnRep,9,11,Law,Knowledge,1,100
 bnrep_foodallergy1,bnRep,8,12,Medicine,Data,1,100
 bnrep_foodallergy2,bnRep,8,8,Medicine,Data,1,100
 bnrep_foodallergy3,bnRep,8,8,Medicine,Data,1,100
-bnrep_forest,bnRep,80,121,Environmental Science,Knowledge,0,100
+bnrep_forest,bnRep,80,121,Environmental Science,Knowledge,1,100
 bnrep_fundraising,bnRep,8,8,Business,Knowledge,1,100
 bnrep_gasexplosion,bnRep,18,23,Chemical Engineering,Knowledge,1,100
 bnrep_gasifier,bnRep,40,39,Chemical Engineering,Knowledge,1,100
@@ -187,7 +187,7 @@ bnrep_soilliquefaction4,bnRep,7,6,Engineering,Data,1,100
 bnrep_student1,bnRep,26,27,Social Sciences,Data,1,100
 bnrep_student2,bnRep,26,23,Social Sciences,Data,1,100
 bnrep_tastingtea,bnRep,17,72,Social Sciences,Knowledge,1,100
-bnrep_tbm,bnRep,10,15,Earth Sciences,Knowledge,0,100
+bnrep_tbm,bnRep,10,15,Earth Sciences,Knowledge,1,100
 bnrep_theft1,bnRep,4,3,Law,Knowledge,1,100
 bnrep_theft2,bnRep,5,4,Law,Knowledge,1,100
 bnrep_titanic,bnRep,4,5,Social Sciences,Data,1,100

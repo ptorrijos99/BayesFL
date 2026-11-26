@@ -1,53 +1,63 @@
-"""Convert textual BIF to XMLBIF, which is what the Java side reads as gold standard.
+"""Convert a BIF file to XBIF when the usual readers fail on it (bnrep_forest: node names with dots).
 
-bnlearn (R) writes BIF 0.15; weka's BIFReader, used by every harness here to load
-the gold-standard DAG, wants XMLBIF. pgmpy reads one and writes the other, so the
-conversion is a two-line round trip -- the value of this script is that it does it
-over a directory and reports what failed, since a handful of bnRep networks carry
-CPTs that do not survive the round trip.
+    python bif_to_xbif.py IN.bif OUT.xbif
 
-Usage (from the repository root):
-    python res/networks/generators/bif_to_xbif.py res/networks/BIF res/networks/xbif [--only NAME]
+Handles the BIF that bnlearn's write.bif produces: ``variable`` blocks with ``type discrete [ r ] { ... }``
+and ``probability ( X | P1, P2 )`` blocks with either a ``table`` line or one ``(s1, s2) p1, ...;`` line per
+parent configuration. Rows are written with the first parent most significant, as ``load_xbif`` expects.
 """
-import os
+import itertools
+import re
 import sys
-import glob
+from xml.sax.saxutils import escape
 
-from pgmpy.readwrite import BIFReader, XMLBIFWriter
+VAR = re.compile(r"variable\s+(\S+)\s*\{\s*type\s+discrete\s*\[\s*\d+\s*\]\s*\{([^}]*)\}\s*;\s*\}", re.S)
+PROB = re.compile(r"probability\s*\(\s*([^|)]+?)\s*(?:\|\s*([^)]*))?\)\s*\{(.*?)\}", re.S)
+ROW = re.compile(r"\(([^)]*)\)\s*([^;]*);")
 
 
-def convert(bif_path, out_dir):
-    name = os.path.splitext(os.path.basename(bif_path))[0]
-    out_path = os.path.join(out_dir, name + ".xbif")
-    model = BIFReader(path=bif_path).get_model()
-    XMLBIFWriter(model).write_xmlbif(out_path)
-    return name, out_path, len(model.nodes()), len(model.edges())
+def nums(s):
+    return [float(t) for t in re.split(r"[,\s]+", s.strip()) if t]
 
 
 def main():
-    bif_dir, out_dir = sys.argv[1], sys.argv[2]
-    only = None
-    if "--only" in sys.argv:
-        only = sys.argv[sys.argv.index("--only") + 1]
-
-    os.makedirs(out_dir, exist_ok=True)
-    paths = sorted(glob.glob(os.path.join(bif_dir, "*.bif")))
-    if only:
-        paths = [p for p in paths if os.path.splitext(os.path.basename(p))[0] == only]
-
-    ok, failed = 0, []
-    for p in paths:
-        try:
-            name, out_path, n, e = convert(p, out_dir)
-            print(f"OK   {name:<30} {n:4d} nodes {e:4d} arcs -> {out_path}")
-            ok += 1
-        except Exception as exc:
-            print(f"FAIL {os.path.basename(p):<30} {type(exc).__name__}: {exc}")
-            failed.append(os.path.basename(p))
-
-    print(f"\nconverted {ok} of {len(paths)}")
-    if failed:
-        print("failed:", ", ".join(failed))
+    src, dst = sys.argv[1], sys.argv[2]
+    text = open(src).read()
+    states = {m.group(1): [s.strip() for s in m.group(2).split(",")] for m in VAR.finditer(text)}
+    order = [m.group(1) for m in VAR.finditer(text)]
+    defs = {}
+    for m in PROB.finditer(text):
+        child = m.group(1).strip()
+        parents = [p.strip() for p in m.group(2).split(",")] if m.group(2) else []
+        body = m.group(3)
+        if not parents:
+            rows = [nums(re.search(r"table\s+([^;]*);", body).group(1))]
+        else:
+            got = {}
+            for r in ROW.finditer(body):
+                key = tuple(s.strip() for s in r.group(1).split(","))
+                got[key] = nums(r.group(2))
+            rows = [got[combo] for combo in itertools.product(*(states[p] for p in parents))]
+        for row in rows:
+            assert len(row) == len(states[child]) and abs(sum(row) - 1) < 1e-6, (child, row)
+        defs[child] = (parents, rows)
+    assert set(defs) == set(order), set(order) ^ set(defs)
+    out = ["<?xml version='1.0' encoding='utf-8'?>", '<BIF VERSION="0.3">', "  <NETWORK>", "    <NAME>unknown</NAME>"]
+    for v in order:
+        out.append('    <VARIABLE TYPE="nature">')
+        out.append(f"      <NAME>{escape(v)}</NAME>")
+        out += [f"      <OUTCOME>{escape(s)}</OUTCOME>" for s in states[v]]
+        out.append("    </VARIABLE>")
+    for v in order:
+        parents, rows = defs[v]
+        out.append("    <DEFINITION>")
+        out.append(f"      <FOR>{escape(v)}</FOR>")
+        out += [f"      <GIVEN>{escape(p)}</GIVEN>" for p in parents]
+        out.append("      <TABLE>" + " ".join(repr(x) for row in rows for x in row) + "</TABLE>")
+        out.append("    </DEFINITION>")
+    out += ["  </NETWORK>", "</BIF>"]
+    open(dst, "w").write("\n".join(out) + "\n")
+    print(f"{dst}: {len(order)} variables, {sum(len(p) for p, _ in defs.values())} arcs")
 
 
 if __name__ == "__main__":

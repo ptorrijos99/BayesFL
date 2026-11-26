@@ -22,8 +22,10 @@ missing, so experiment code keeps using `.csv` and `.arff` paths.
 - **bnRep**: the 202 discrete networks of the R package
   [bnRep](https://cran.r-project.org/package=bnRep) 0.0.6, exported with
   `bnrep_export.R`. Prefixed `bnrep_` because bnRep and bnlearn share names
-  (`earthquake`). pgmpy cannot convert `bnrep_forest` and `bnrep_tbm`, so they
-  have no `.xbif`.
+  (`earthquake`). pgmpy cannot convert `bnrep_forest` and `bnrep_tbm` (some node
+  names contain a dot, such as `PM2.5Deposition`, and BIF readers split on it);
+  their `.xbif` files were written from the BIF by `bif_to_xbif.py` and checked
+  against samples 0–2 (every conditional within |z| < 4).
 
 No sampler fixed a seed, so the datasets cannot be redrawn identically. Both
 sets are on Zenodo: [bnlearn](https://doi.org/10.5281/zenodo.14917795) and
@@ -44,7 +46,7 @@ Run from the repository root.
 |---|---|
 | `bnlearn_samples.py [net ...]` | Datasets of the bnlearn networks |
 | `bnrep_export.R [minNodes] [nClients] [nRows] [onlyNet]` | BIF and datasets of the bnRep networks |
-| `bif_to_xbif.py <bifDir> <outDir> [--only NAME]` | BIF to XMLBIF (pgmpy) |
+| `bif_to_xbif.py IN.bif OUT.xbif` | BIF to XMLBIF for the networks pgmpy cannot read |
 | `networks_manifest.py` | Rebuilds `networks.csv` from the files |
 | `repair_clients.R <net> <client> [...]` | Repairs client datasets with damaged rows |
 | `sachs_discretize.R` | Discretisation of the Sachs et al. (2005) data |
