@@ -286,6 +286,13 @@ public class ClassificationExperiment {
             ((FilteredClassifier) classifier).setClassifier(s);
         }
 
+        // BoostAODE of Montañana et al. on the discretized data, through the authors' C++ library
+        if (algorithm.equals("BoostAODE-Dis")) {
+            classifier = new FilteredClassifier();
+            ((FilteredClassifier) classifier).setFilter(filter);
+            ((FilteredClassifier) classifier).setClassifier(new bayesfl.experiments.utils.ExternalBoostAODE());
+        }
+
         // Resume: skip (fold, client) pairs already written by a previous run
         java.util.Set<String> done = completedPairs(completePath);
 

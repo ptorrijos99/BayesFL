@@ -1,0 +1,32 @@
+diff --git a/bayesnet/utils/CountingSemaphore.h b/bayesnet/utils/CountingSemaphore.h
+index 67f5f9f..e9b1f32 100644
+--- a/bayesnet/utils/CountingSemaphore.h
++++ b/bayesnet/utils/CountingSemaphore.h
+@@ -4,6 +4,7 @@
+ #include <condition_variable>
+ #include <algorithm>
+ #include <thread>
++#include <cstdlib>
+ 
+ class CountingSemaphore {
+ public:
+@@ -38,8 +39,18 @@ public:
+         return max_count_;
+     }
+ private:
++    // Local patch: BAYESNET_MAX_THREADS caps the worker threads;
++    // unset or invalid keeps the upstream default (95% of hardware_concurrency).
++    static uint initialMaxCount()
++    {
++        if (const char* env = std::getenv("BAYESNET_MAX_THREADS")) {
++            const int v = std::atoi(env);
++            if (v > 0) return static_cast<uint>(v);
++        }
++        return std::max(1u, static_cast<uint>(0.95 * std::thread::hardware_concurrency()));
++    }
+     CountingSemaphore()
+-        : max_count_(std::max(1u, static_cast<uint>(0.95 * std::thread::hardware_concurrency()))),
++        : max_count_(initialMaxCount()),
+         count_(max_count_)
+     {
+     }

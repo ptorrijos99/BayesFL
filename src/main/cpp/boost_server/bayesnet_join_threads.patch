@@ -1,0 +1,42 @@
+--- a/bayesnet/network/Network.cc
++++ b/bayesnet/network/Network.cc
+@@ -14,6 +14,7 @@
+ #include <pthread.h>
+ #include <fstream>
+ namespace bayesnet {
++    static constexpr size_t JOIN_BATCH = 64;  // Local patch: threads are joined in batches
+     Network::Network() : fitted{ false }, classNumStates{ 0 }
+     {
+     }
+@@ -306,6 +307,7 @@
+         for (auto& node : nodes) {
+             semaphore.acquire();
+             threads.emplace_back(worker, std::ref(node), i++);
++            if (threads.size() >= JOIN_BATCH) { for (auto& t : threads) t.join(); threads.clear(); }  // Local patch
+         }
+         for (auto& thread : threads) {
+             thread.join();
+@@ -346,6 +348,7 @@
+             semaphore.acquire();
+             const torch::Tensor sample = samples.index({ "...", i });
+             threads.emplace_back(worker, sample, i);
++            if (threads.size() >= JOIN_BATCH) { for (auto& t : threads) t.join(); threads.clear(); }  // Local patch
+         }
+         for (auto& thread : threads) {
+             thread.join();
+@@ -402,6 +405,7 @@
+             }
+             semaphore.acquire();
+             threads.emplace_back(worker, sample, row, std::ref(predictions[row]));
++            if (threads.size() >= JOIN_BATCH) { for (auto& t : threads) t.join(); threads.clear(); }  // Local patch
+         }
+         for (auto& thread : threads) {
+             thread.join();
+@@ -442,6 +446,7 @@
+             }
+             semaphore.acquire();
+             threads.emplace_back(worker, sample, row, std::ref(predictions[row]));
++            if (threads.size() >= JOIN_BATCH) { for (auto& t : threads) t.join(); threads.clear(); }  // Local patch
+         }
+         for (auto& thread : threads) {
+             thread.join();
