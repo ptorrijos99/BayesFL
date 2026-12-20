@@ -38,6 +38,13 @@ to 5000 rows with seeded draws from the network; valid rows were kept as they
 were. The repaired files replace the originals in later versions of both
 Zenodo records (version 1.1); the links above resolve to the latest version.
 
+The variable F5 of pathfinder has two states named `NA` and `None`, and the
+post-processing of the original samples wrote both as `NA`. The 238 790
+affected values (of 500 000) were restored to `None` from the parents of F5,
+which decide between the two states in every configuration the data reach;
+no other column changed. The corrected files are in version 1.2 of the
+bnlearn record.
+
 ## Scripts
 
 Run from the repository root.
