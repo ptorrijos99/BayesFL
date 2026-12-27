@@ -6,21 +6,14 @@ import java.util.*;
 
 /**
  * Total SHD between a CPDAG and a fixed set of input CPDAGs, from per-pair
- * state counts. Utils.SHDundir charges each pair by the states it has in the
- * two graphs only (absent, undirected, a->b, b->a), so counting once how many
+ * state counts. Utils.SHDundir charges 1 for each pair whose state (absent,
+ * undirected, a->b, b->a) differs in the two graphs, so counting once how many
  * inputs hold each pair in each state turns the r comparisons of every
  * evaluation into one pass over the edges of the candidate. The total is an
  * integer equal to the sum of Utils.SHDundir over the inputs, so selections
  * made with it are the same as with the direct comparison.
  */
 public class CpdagShdCounts {
-
-    // SHDundir cost between two pair states: 0 absent, 1 undirected, 2 a->b, 3 b->a (a < b)
-    private static final int[][] COST = {
-            {0, 1, 1, 1},
-            {1, 0, 2, 2},
-            {1, 2, 0, 1},
-            {1, 2, 1, 0}};
 
     private final int r;
     private final Map<String, Integer> index = new HashMap<>();
@@ -46,7 +39,7 @@ public class CpdagShdCounts {
             c[0] = r - c[1] - c[2] - c[3];
             int[] d = new int[4];
             for (int s = 1; s < 4; s++)
-                for (int t = 0; t < 4; t++) d[s] += c[t] * (COST[s][t] - COST[0][t]);
+                d[s] = c[0] - c[s];     // cost 1 with every input in another state, minus the same for absent
             delta.put(en.getKey(), d);
         }
     }

@@ -58,6 +58,9 @@ public class BESThread extends GESThread {
         // Method 1-- original.
         double scoreInitial = scoreDag(graph);
 
+        // The deletions are evaluated on the CPDAG: on a DAG, those that need a subset of NaYX are missed
+        rebuildPattern(graph);
+
         // Do backward search.
         bes(graph, scoreInitial);
 
@@ -174,7 +177,8 @@ public class BESThread extends GESThread {
         Node _x = edge.getNode1();
         Node _y = edge.getNode2();
 
-        List<Node> hNeighbors = getSubsetOfNeighbors(_x, _y, graph);
+        // H is a subset of NaYX, the neighbours of y adjacent to x (Chickering, 2002, Definition 13)
+        List<Node> hNeighbors = getHNeighbors(_x, _y, graph);
         List<HashSet<Node>> hSubsets = generatePowerSet(hNeighbors);
 
         double changueEval;
@@ -206,7 +210,7 @@ public class BESThread extends GESThread {
         Node _y = edge.getNode2();
 
         // Asumimos que la arista existe en la red
-        List<Node> tNeighbors = getSubsetOfNeighbors(_x, _y, graph);
+        List<Node> tNeighbors = getHNeighbors(_x, _y, graph);
         HashSet<Node> tSubset = new HashSet<>();
         double deleteScore = initialScore + deleteEval(_x, _y, new HashSet<>(), graph);
 

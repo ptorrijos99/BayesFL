@@ -7,8 +7,6 @@ import org.albacete.simd.threads.BESThread;
 import org.albacete.simd.threads.GESThread;
 import org.albacete.simd.utils.Utils;
 
-import static org.albacete.simd.utils.Utils.pdagToDag;
-
 public class MinCutTreeWidthUnion {
 
     public Dag outputDag = null;
@@ -20,7 +18,10 @@ public class MinCutTreeWidthUnion {
 	private double percentage = Double.POSITIVE_INFINITY;
 	double bestScore;
 
-	public boolean equivalenceSearch = false;
+	/** Prunes the CPDAG of the union, as published (AAAI 2026, Algorithm 1); false prunes the DAG itself. */
+	public boolean equivalenceSearch = true;
+	/** Order of the conditioning candidates when there are more than maxSize; seeded so that runs repeat. */
+	private final Random random = new Random(0);
 	public boolean experiments_tw = false;
 	public boolean experiments_perc = false;
 	/** With experiments_perc: stop once the first point of the theta trajectory is recorded. */
@@ -74,6 +75,9 @@ public class MinCutTreeWidthUnion {
 		int treeWidth;
 		int lastTreeWidth = 0;
 		double max_percentage = 0;
+		if (equivalenceSearch) {
+			graph = singleNodeObjects(GraphTransforms.dagToCpdag(graph));
+		}
 		if (experiments_tw) {
 			lastTreeWidth = Utils.getTreeWidth(graph);
 		}
@@ -83,9 +87,8 @@ public class MinCutTreeWidthUnion {
 			if (experiments_tw){
 				while (treeWidth < lastTreeWidth) {
 					System.out.println("  TW: " + treeWidth);
-					Graph g = new EdgeListGraph(graph);
-					pdagToDag(g);
-					outputExperimentDAGs.add(new Dag(g));
+					Dag g = PdagExtension.toDag(graph);
+					outputExperimentDAGs.add(g);
 					outputExperimentTimes.add((System.currentTimeMillis() - initialTime) / 1000.0);
 					outputExperimentDAGsList.add(new ArrayList<>());
 					for (Dag d : setOfInitialDAGs) {
@@ -139,7 +142,7 @@ public class MinCutTreeWidthUnion {
 					set.addAll(graph.getParents(_y));
 					set.remove(_x);
 
-					String key = _y.getName() + _x.getName() + set;
+					String key = _y.getName() + "|" + _x.getName() + "|" + set;
 					List<Set<EdgeFordFulkerson>> minCut = this.localCache.get(key);
 					double evalScore = 0.0;
 
@@ -186,9 +189,8 @@ public class MinCutTreeWidthUnion {
 				// Every threshold below the first cost returns the untouched union; without this
 				// snapshot the union is never a candidate (e.g. identical inputs give one plateau)
 				if (outputExperimentDAGs.isEmpty() && bestScore > 0) {
-					Graph g = new EdgeListGraph(graph);
-					pdagToDag(g);
-					outputExperimentDAGs.add(new Dag(g));
+					Dag g = PdagExtension.toDag(graph);
+					outputExperimentDAGs.add(g);
 					outputExperimentTimes.add((System.currentTimeMillis() - initialTime) / 1000.0);
 					outputExperimentDAGsList.add(new ArrayList<>());
 					for (Dag d : setOfInitialDAGs) {
@@ -197,7 +199,7 @@ public class MinCutTreeWidthUnion {
 					outputExperimentPercentages.add(0.0);
 					if (stopAtFirstPoint) {
 						stoppedAtFirstPoint = true;
-						return this.outputDag = new Dag(g);
+						return this.outputDag = g;
 					}
 				}
 				max_percentage = bestScore;
@@ -206,9 +208,8 @@ public class MinCutTreeWidthUnion {
 			if (experiments_perc) {
 				if (bestScore > max_percentage) {
 					System.out.println("  PERC: " + max_percentage);
-					Graph g = new EdgeListGraph(graph);
-					pdagToDag(g);
-					outputExperimentDAGs.add(new Dag(g));
+					Dag g = PdagExtension.toDag(graph);
+					outputExperimentDAGs.add(g);
 					outputExperimentTimes.add((System.currentTimeMillis() - initialTime) / 1000.0);
 					outputExperimentDAGsList.add(new ArrayList<>());
 					for (Dag d : setOfInitialDAGs) {
@@ -241,9 +242,8 @@ public class MinCutTreeWidthUnion {
 		// Save last experiments_perc
 		if (experiments_perc) {
 			System.out.println("  PERC: " + max_percentage);
-			Graph g = new EdgeListGraph(graph);
-			pdagToDag(g);
-			outputExperimentDAGs.add(new Dag(g));
+			Dag g = PdagExtension.toDag(graph);
+			outputExperimentDAGs.add(g);
 			outputExperimentTimes.add((System.currentTimeMillis() - initialTime) / 1000.0);
 			outputExperimentDAGsList.add(new ArrayList<>());
 			for (Dag d : setOfInitialDAGs) {
@@ -252,9 +252,19 @@ public class MinCutTreeWidthUnion {
 			outputExperimentPercentages.add(max_percentage);
 		}
 
-		pdagToDag(graph);
-		this.outputDag = new Dag(graph);
+		this.outputDag = PdagExtension.toDag(graph);
 		return this.outputDag;
+	}
+
+	/** Copy whose edges all use the node objects of its node list; the union mixes those of the inputs. */
+	private static Graph singleNodeObjects(Graph g) {
+		Map<String, Node> byName = new HashMap<>();
+		for (Node v : g.getNodes()) byName.put(v.getName(), v);
+		Graph out = new EdgeListGraph(g.getNodes());
+		for (Edge e : g.getEdges()) {
+			out.addEdge(new Edge(byName.get(e.getNode1().getName()), byName.get(e.getNode2().getName()), e.getEndpoint1(), e.getEndpoint2()));
+		}
+		return out;
 	}
 
 	// Representación de aristas con capacidad
@@ -585,7 +595,7 @@ public class MinCutTreeWidthUnion {
 	private List<HashSet<Node>> generateRandomSubsets(List<Node> nodes, int maxSize) {
 		// Make a random copy of the nodes to ensure randomness
 		List<Node> shuffledNodes = new ArrayList<>(nodes);
-		Collections.shuffle(shuffledNodes);
+		Collections.shuffle(shuffledNodes, random);
 
 		// Limit the number of nodes to maxSize
 		List<Node> filteredNodes = shuffledNodes.subList(0, Math.min(shuffledNodes.size(), maxSize));

@@ -2,6 +2,7 @@ package org.albacete.simd.utils;
 
 import consensusBN.BetaToAlpha;
 import consensusBN.ConsensusUnion;
+import consensusBN.PdagExtension;
 import consensusBN.greedy.FastTreewidth;
 import edu.cmu.tetrad.bayes.BayesIm;
 import edu.cmu.tetrad.bayes.BayesPm;
@@ -169,86 +170,61 @@ public class Utils {
 
 
     /**
-     * Transforms a maximally directed pattern (PDAG) represented in graph
-     * <code>g</code> into an arbitrary DAG by modifying <code>g</code> itself.
-     * Based on the algorithm described in </p> Chickering (2002) "Optimal
-     * structure identification with greedy search" Journal of Machine Learning
-     * Research. </p> R. Silva, June 2004
+     * Turns a PDAG into a DAG of the class it describes, by orienting its undirected edges in <code>g</code>
+     * itself (Dor and Tarsi, 1992). If there is no such DAG, which cannot happen with a CPDAG but does with
+     * some graphs of the parallel searches, the edges are oriented along an order of the directed part. No
+     * edge is ever dropped.
      */
     public static void pdagToDag(Graph g) {
-        Graph p = new EdgeListGraph(g);
         List<Edge> undirectedEdges = new ArrayList<>();
-
         for (Edge edge : g.getEdges()) {
-            if (edge.getEndpoint1() == Endpoint.TAIL
-                    && edge.getEndpoint2() == Endpoint.TAIL
-                    && !undirectedEdges.contains(edge)) {
-                undirectedEdges.add(edge);
+            if (Edges.isUndirectedEdge(edge)) undirectedEdges.add(edge);
+        }
+        if (undirectedEdges.isEmpty()) return;
+
+        Map<String, Integer> position = new HashMap<>();
+        for (Node node : orderOfExtension(g)) position.put(node.getName(), position.size());
+        g.removeEdges(undirectedEdges);
+        for (Edge edge : undirectedEdges) {
+            Node a = g.getNode(edge.getNode1().getName()), b = g.getNode(edge.getNode2().getName());
+            if (position.get(a.getName()) < position.get(b.getName())) g.addDirectedEdge(a, b);
+            else g.addDirectedEdge(b, a);
+        }
+    }
+
+    /**
+     * Order of the nodes in a DAG that extends g or, if there is none, in the directed part of g, whose
+     * cycles (removeInconsistencies breaks them later) are entered by the first node left.
+     */
+    private static List<Node> orderOfExtension(Graph g) {
+        Graph directed;
+        try {
+            directed = PdagExtension.toDag(g);
+        } catch (IllegalArgumentException e) {
+            directed = g;
+        }
+        Map<String, Set<String>> parents = new LinkedHashMap<>();
+        for (Node node : g.getNodes()) parents.put(node.getName(), new HashSet<>());
+        for (Edge edge : directed.getEdges()) {
+            if (Edges.isDirectedEdge(edge)) {
+                parents.get(Edges.getDirectedEdgeHead(edge).getName()).add(Edges.getDirectedEdgeTail(edge).getName());
             }
         }
-        g.removeEdges(undirectedEdges);
-        List<Node> pNodes = p.getNodes();
-
-        do {
-            Node x = null;
-
-            for (Node pNode : pNodes) {
-                x = pNode;
-
-                if (!p.getChildren(x).isEmpty()) {
-                    continue;
+        List<Node> order = new ArrayList<>();
+        while (!parents.isEmpty()) {
+            String next = null;
+            for (Map.Entry<String, Set<String>> entry : parents.entrySet()) {
+                if (entry.getValue().isEmpty()) {
+                    next = entry.getKey();
+                    break;
                 }
-
-                Set<Node> neighbors = new HashSet<>();
-
-                for (Edge edge : p.getEdges()) {
-                    if (edge.getNode1() == x || edge.getNode2() == x) {
-                        if (edge.getEndpoint1() == Endpoint.TAIL
-                                && edge.getEndpoint2() == Endpoint.TAIL) {
-                            if (edge.getNode1() == x) {
-                                neighbors.add(edge.getNode2());
-                            } else {
-                                neighbors.add(edge.getNode1());
-                            }
-                        }
-                    }
-                }
-                if (!neighbors.isEmpty()) {
-                    Collection<Node> parents = p.getParents(x);
-                    Set<Node> all = new HashSet<>(neighbors);
-                    all.addAll(parents);
-                    if (!GraphUtils.isClique(all, p)) {
-                        continue;
-                    }
-                }
-
-                for (Node neighbor : neighbors) {
-                    Node node1 = g.getNode(neighbor.getName());
-                    Node node2 = g.getNode(x.getName());
-
-                    /*// Option 1: orient neighbor -> x
-                    int option1ParentsX = g.getParents(node1).size() + 1;
-                    int option1ParentsNeighbor = g.getParents(node2).size();
-                    int maxOption1 = Math.max(option1ParentsX, option1ParentsNeighbor);
-
-                    // Option 2: orient x -> neighbor
-                    int option2ParentsNeighbor = g.getParents(node2).size() + 1;
-                    int option2ParentsX = g.getParents(node1).size();
-                    int maxOption2 = Math.max(option2ParentsNeighbor, option2ParentsX);
-
-                    if (maxOption1 <= maxOption2) {
-                        g.addDirectedEdge(node2, node1);
-                    } else {
-                        g.addDirectedEdge(node1, node2);
-                    }*/
-
-                    g.addDirectedEdge(node1, node2);
-                }
-                p.removeNode(x);
-                break;
             }
-            pNodes.remove(x);
-        } while (!pNodes.isEmpty());
+            if (next == null) next = parents.keySet().iterator().next();
+            parents.remove(next);
+            for (Set<String> left : parents.values()) left.remove(next);
+            order.add(g.getNode(next));
+        }
+        return order;
     }
 
     /**
@@ -585,24 +561,16 @@ public class Utils {
 
 
     /**
-     * SHD for PDAGs: number of operations (add or delete an undirected edge; and add, remove, or reverse the
-     * orientation of an arc). All operations have a cost of 1.
+     * SHD between PDAGs of Tsamardinos et al. (2006), Algorithm 4: the number of pairs of nodes whose
+     * edge differs, that is, present in one graph only, reversed, or directed in one graph and undirected
+     * in the other. Each of them costs 1. Until 2026-12-27 the last case cost 2.
      */
     public static int SHDundir(Graph bn1, Graph bn2) {
-        int sum = countDifferences(bn1, bn2);
+        int sum = countDifferences(bn1, bn2);   // edges of bn1 missing in bn2 or of another type there
 
         for (Edge e : bn2.getEdges()) {
-            if (e.isDirected()) {
-                if (!bn1.containsEdge(e) && !bn1.containsEdge(e.reverse())) {
-                    sum++;  // Directed edge in bn2 but not in bn1 (without counting reverse edges, as they are already counted)
-                }
-            } else {
-                if (!containsUndirected(bn1, e)) {
-                    sum++;  // Undirected edge in bn2 but not in bn1
-                }
-            }
+            if (!bn1.isAdjacentTo(e.getNode1(), e.getNode2())) sum++;   // pairs adjacent only in bn2
         }
-
         return sum;
     }
 

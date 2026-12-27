@@ -241,6 +241,10 @@ public class FESThread extends GESThread {
         return rules.orientImplied(graph);
     }
 
+    /**
+     * Best valid insertion of an edge. To save time, the subset T is grown greedily up to two nodes, and only
+     * if the insertion with an empty T is valid and improves the score, so some insertions are not considered.
+     */
     private EdgeSearch scoreEdge(Graph graph, Edge edge) {
         Node _x = edge.getNode1();
         Node _y = edge.getNode2();
@@ -292,10 +296,8 @@ public class FESThread extends GESThread {
 
                     } while ((bestNodeIndex != -1) && (tSubset.size() <= 1));
 
-                    if (greedyScore > insertEval) {
-                        insertEval = greedyScore;
-                    }
-                    return new EdgeSearch(insertEval, tSubset, edge);
+                    // Not insertEval, which may be that of a subset that failed the tests
+                    return new EdgeSearch(greedyScore, tSubset, edge);
 
                 }
             }
