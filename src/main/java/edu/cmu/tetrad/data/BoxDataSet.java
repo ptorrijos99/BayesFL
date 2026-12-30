@@ -56,6 +56,8 @@ import java.util.*;
  * the data set, but it may be retrieved by algorithms and used.
  * </p>
  *
+ * Modified from the original Tetrad class.
+ *
  * @author josephramsey
  * @version $Id: $Id
  * @see edu.cmu.tetrad.data.Variable
@@ -504,7 +506,7 @@ public final class BoxDataSet implements DataSet {
 
             int value = getInt(i, col);
             int newIndex = -1;
-            if (value >= 0) newIndex = indexArray[value];  // TODO: CHANGED TRY-CATCH TO IF-ELSE
+            if (value >= 0) newIndex = indexArray[value];
 
             if (newIndex == -1) {
                 this.dataBox.set(i, col, null);

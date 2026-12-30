@@ -35,6 +35,8 @@ import java.util.List;
  * endpoint and one arrow endpoint will do, whether or not this factory produced it.  These helper methods provide a
  * uniform way of testing whether an edge is in fact, e.g., a directed edge (or any of the other types).
  *
+ * Modified from the original Tetrad class.
+ *
  * @author josephramsey
  * @version $Id: $Id
  */
@@ -222,7 +224,6 @@ public final class Edges {
      * @return a {@link edu.cmu.tetrad.graph.Node} object
      */
     public static Node traverseDirected(Node node, Edge edge) {
-        // TODO: CHANGED == TO EQUALS
         if (node.equals(edge.getNode1())) {
             if ((edge.getEndpoint1() == Endpoint.TAIL) &&
                     (edge.getEndpoint2() == Endpoint.ARROW)) {
@@ -250,7 +251,6 @@ public final class Edges {
             return null;
         }
 
-        // TODO: CHANGED == TO EQUALS
         if (node.equals(edge.getNode1())) {
             if ((edge.getEndpoint1() == Endpoint.ARROW) &&
                     (edge.getEndpoint2() == Endpoint.TAIL)) {
@@ -274,7 +274,6 @@ public final class Edges {
      * @return a {@link edu.cmu.tetrad.graph.Node} object
      */
     public static Node traverseSemiDirected(Node node, Edge edge) {
-        // TODO: CHANGED == TO EQUALS
         if (node.equals(edge.getNode1())) {
             if ((edge.getEndpoint1() == Endpoint.TAIL || edge.getEndpoint1() == Endpoint.CIRCLE)) {
                 return edge.getNode2();

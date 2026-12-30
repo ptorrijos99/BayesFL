@@ -34,6 +34,8 @@ import java.util.*;
  * Represents a directed acyclic graph--that is, a graph containing only directed edges, with no cycles. Variables are
  * permitted to be either measured or latent, with at most one edge per node pair, and no edges to self.
  *
+ * Modified from the original Tetrad class.
+ *
  * @author josephramsey
  * @version $Id: $Id
  */
@@ -86,8 +88,7 @@ public final class Dag implements Graph, Serializable {
      * @throws java.lang.IllegalArgumentException if the given graph cannot for some reason be converted into a DAG.
      */
     public Dag(Graph graph) throws IllegalArgumentException {
-        // TODO: ELIMINADA LA COMPROBACIÓN DE SI ES ACÍCLICO. EN SU LUGAR, SOLO SE COMPRUEBA EN LOS SITIOS DONDE
-        // SEA NECESARIO, YA QUE ES UN PROCESO COSTOSO
+        // Acyclicity is not checked here because of its cost, only where it is needed
         /*if (graph.paths().existsDirectedCycle()) {
             throw new IllegalArgumentException("That graph was not acyclic.");
         }*/
@@ -197,13 +198,12 @@ public final class Dag implements Graph, Serializable {
      *                                  cycle
      */
     public boolean addEdge(Edge edge) {
-        // TODO: ELIMINADA LA COMPROBACIÓN DE SI ES UNA ARISTA DIRIGIDA.
+        // The edge is expected to be directed
         /*if (!Edges.isDirectedEdge(edge)) {
             throw new IllegalArgumentException("Only directed edges may be added to a DAG.");
         }*/
 
-        // TODO: ELIMINADA LA COMPROBACIÓN DE SI ES ANCESTRO. EN SU LUGAR, SOLO SE COMPRUEBA EN LOS SITIOS DONDE
-        // SEA NECESARIO, YA QUE ES UN PROCESO COSTOSO
+        // Cycles are not checked here because of their cost, only where it is needed
         /*Node x = Edges.getDirectedEdgeTail(edge);
         Node y = Edges.getDirectedEdgeHead(edge);
 

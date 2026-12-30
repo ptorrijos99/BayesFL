@@ -40,6 +40,8 @@ import java.util.List;
  * Note that because speed is of the essence, and Edge cannot be compared to an object of any other type; this will
  * throw an exception.
  *
+ * Modified from the original Tetrad class.
+ *
  * @author josephramsey
  * @version $Id: $Id
  */
@@ -91,7 +93,7 @@ public class Edge implements TetradSerializable, Comparable<Edge> {
      */
     private double probability;
     /**
-     * The hash code. TODO: ADDED FOR PERFORMANCE REASONS. EL ÚNICO CAMBIO.
+     * The hash code.
      */
     private final int hash;
 
@@ -405,7 +407,6 @@ public class Edge implements TetradSerializable, Comparable<Edge> {
 
     /**
      * <p>hashCode.</p>
-     * TODO: ADDED FOR PERFORMANCE REASONS. EL ÚNICO CAMBIO.
      * @return a int
      */
     public final int hashCode() {

@@ -40,6 +40,8 @@ import static edu.cmu.tetrad.graph.Edges.directedEdge;
  * added to the graph, another edge X --&gt; Y may not be added, although an edge Y --&gt; X may be added. Edges from
  * nodes to themselves may also be added.&gt; 0
  *
+ * Modified from the original Tetrad class.
+ *
  * @author josephramsey
  * @author Erin Korber additions summer 2004
  * @version $Id: $Id
@@ -51,17 +53,14 @@ public class EdgeListGraph implements Graph, TripleClassifier {
     private static final long serialVersionUID = 23L;
     /**
      * The edges in the graph.
-     * TODO: CHANGED FROM HASHSET TO MAP
      */
     final Map<Edge, Edge> edgesSet;
     /**
      * A list of the nodes in the graph, in the order in which they were added.
-     * TODO: CHANGUED FROM LIST TO LINKEDHASHSET
      */
     private final LinkedHashSet<Node> nodes;
     /**
      * A hash from node names to nodes;
-     * TODO: ADDED
      */
     private HashMap<Node,Set<Node>> neighboursMap;
     /**
@@ -105,7 +104,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
     private Map<Node, List<Node>> parentsHash = new HashMap<>();
 
     /**
-     * TODO: The childrens hash.
+     * The children of each node.
      */
     private Map<Node, List<Node>> childrensHash = new HashMap<>();
 
@@ -115,10 +114,10 @@ public class EdgeListGraph implements Graph, TripleClassifier {
      * Constructs a new (empty) EdgeListGraph.
      */
     public EdgeListGraph() {
-        this.neighboursMap = new HashMap<>();  // TODO: ADDED
+        this.neighboursMap = new HashMap<>();
         this.edgeLists = new HashMap<>();
         this.nodes = new LinkedHashSet<>();
-        this.edgesSet = new HashMap<>();  // TODO: CHANGED FROM HASHSET TO MAP
+        this.edgesSet = new HashMap<>();
         this.namesHash = new HashMap<>();
 //        this.paths = new Paths(this);
 //        this.underLineTriples = new HashSet<>();
@@ -168,11 +167,11 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         for (Node node : nodes) {
             edgeLists.put(node, Collections.unmodifiableSet(graph.edgeLists.get(node)));
         }
-        this.neighboursMap = new HashMap<>(graph.neighboursMap);  // TODO: ADDED
-        this.edgesSet = new HashMap<>(graph.edgesSet);  // TODO: CHANGED FROM HASHSET TO MAP
+        this.neighboursMap = new HashMap<>(graph.neighboursMap);
+        this.edgesSet = new HashMap<>(graph.edgesSet);
         this.namesHash = new HashMap<>(graph.namesHash);
         this.parentsHash = new HashMap<>(graph.parentsHash);
-        this.childrensHash = new HashMap<>(graph.childrensHash);  // TODO: ADDED
+        this.childrensHash = new HashMap<>(graph.childrensHash);
 //        this.paths = new Paths(this);
 
         this.underLineTriples = graph.getUnderLines();
@@ -193,7 +192,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             throw new NullPointerException();
         }
 
-        this.neighboursMap = new HashMap<>(nodes.size());  // TODO: ADDED
+        this.neighboursMap = new HashMap<>(nodes.size());
 
         for (Node variable : nodes) {
             if (!addNode(variable)) {
@@ -350,7 +349,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
 
         return children;*/
 
-        // TODO: CHANGED TO USE MAP, IMPROVING PERFORMANCE. SIMILAR TO getParents
         if (!childrensHash.containsKey(node)) {
             List<Node> children = new ArrayList<>();
             Set<Edge> edges = this.edgeLists.get(node);
@@ -414,7 +412,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             }
         }*/
 
-        // TODO: CHANGED TO USE MAP, IMPROVING PERFORMANCE
         Edge edge = new Edge(node1, node2, Endpoint.TAIL, Endpoint.ARROW);
         if (edges.contains(edge)) {
             return edgesSet.get(edge);
@@ -461,30 +458,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
 
         return null;
     }
-
-    /**
-     * @return the list of parents for a node.
-     * TODO: VERSIÓN QUE TENÍA EN LA 7.1.2-2
-     */
-    /*@Override
-    public List<Node> getParents(Node node) {
-        List<Node> parents = new ArrayList<>();
-        Set<Edge> edges = this.edgeLists.get(node);
-
-        if (edges != null) {
-            for (Edge edge : edges) {
-                if (edge == null) continue;
-
-                Endpoint endpoint1 = getDistalEndpoint(node,edge);
-                Endpoint endpoint2 = getProximalEndpoint(node,edge);
-
-                if (endpoint1 == Endpoint.TAIL && endpoint2 == Endpoint.ARROW) {
-                    parents.add(getDistalNode(node,edge));
-                }
-            }
-        }
-        return parents;
-    }*/
 
     /**
      * {@inheritDoc}
@@ -562,7 +535,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
 
     /**
      * Determines whether some edge or other exists between two nodes.
-     * TODO: CHANGED TO USE NEIGHBOURS MAP
      */
     @Override
     public boolean isAdjacentTo(Node node1, Node node2) {
@@ -651,7 +623,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         for (Edge edge : getEdges(node1)) {
             Node sub = Edges.traverseDirected(node1, (edge));
 
-            if (sub != null && sub.equals(node2)) {  // TODO: ADDED sub!=null AND CHANGED == TO EQUALS
+            if (sub != null && sub.equals(node2)) {
                 return true;
             }
         }
@@ -738,7 +710,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         return new ArrayList<>(adj);
     }*/
 
-    // TODO: CHANGED TO USE NEIGHBOURS MAP
     /**
      * {@inheritDoc}
      */
@@ -752,7 +723,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
      * multiple edges between X and Y, Y will show up twice in the list of
      * adjacencies for X, for optimality; simply create a list an and array from
      * these to eliminate the duplication.
-     * TODO: ADDED
      */
     public Set<Node> getAdjacentNodesSet(Node node) {
         return neighboursMap.get(node);
@@ -779,11 +749,10 @@ public class EdgeListGraph implements Graph, TripleClassifier {
 
         parentsHash.remove(node1);
         parentsHash.remove(node2);
-        // TODO: ADDED
         childrensHash.remove(node1);
         childrensHash.remove(node2);
 
-        return removeEdge(edges.get(0));  // TODO: CHANGED TO USE removeEdge WITH 1 EDGE
+        return removeEdge(edges.get(0));
     }
 
     /**
@@ -872,7 +841,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             throw new NullPointerException("Null edge.");
         }
 
-        // TODO: CHANGED TO SIMPLIFY
         synchronized (this.edgeLists) {
             Node node1 = edge.node1;
             Node node2 = edge.node2;
@@ -889,7 +857,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             this.parentsHash.remove(node1);
             this.parentsHash.remove(node2);
 
-            // TODO: ADDED
             this.childrensHash.remove(node1);
             this.childrensHash.remove(node2);
         }
@@ -962,12 +929,11 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             return false;
         }
 
-        this.neighboursMap.put(node, new HashSet<>());  // TODO: ADDED
+        this.neighboursMap.put(node, new HashSet<>());
         this.edgeLists.put(node, new HashSet<>());
         this.nodes.add(node);
         this.namesHash.put(node.getName(), node);
 
-        // TODO: COMMENTED OUT BECAUSE IT IS NOT USED
         /*if (node.getNodeType() != NodeType.ERROR) {
             getPcs().firePropertyChange("nodeAdded", null, node);
         }*/
@@ -980,7 +946,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
      */
     @Override
     public synchronized Set<Edge> getEdges() {
-        return new HashSet<>(this.edgesSet.keySet());  // TODO: ADDED .keySet() BECAUSE IT IS A MAP
+        return new HashSet<>(this.edgesSet.keySet());
     }
 
     /**
@@ -990,7 +956,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
      */
     @Override
     public boolean containsEdge(Edge edge) {
-        return this.edgesSet.containsKey(edge);  // TODO: CHANGED contains TO containsKey BECAUSE IT IS A MAP
+        return this.edgesSet.containsKey(edge);
     }
 
     /**
@@ -1040,7 +1006,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
 
         if (o instanceof EdgeListGraph _o) {
             boolean nodesEqual = _o.nodes.equals(this.nodes);
-            boolean edgesEqual = _o.edgesSet.equals(this.edgesSet);  // TODO: CHANGED TO USE MAP
+            boolean edgesEqual = _o.edgesSet.equals(this.edgesSet);
 
             // to check discrepancies if necessary...
 //            if (!edgesEqual) {
@@ -1078,7 +1044,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             this.edgeLists.put(node, new HashSet<>());
         }
 
-        // TODO: CHANGED IN CONSEQUENCE OF USING LINKEDHASHSET INSTEAD OF LIST
         Node[] arrNodes = (Node[])this.nodes.toArray();
         int size = arrNodes.length;
 
@@ -1155,7 +1120,6 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         return new ArrayList<>(this.nodes);
     }
 
-    // TODO: ADDED
     public Set<Node> getNodesSet() {
         return this.nodes;
     }
@@ -1214,7 +1178,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         Map<Node, Set<Edge>> edgeLists = this.edgeLists;
 
         synchronized (edgeLists) {
-            if (!this.edgesSet.containsKey(edge)) {  // TODO: CHANGED TO USE CONTAINSKEY BECAUSE IT IS A MAP
+            if (!this.edgesSet.containsKey(edge)) {
                 return false;
             }
 
@@ -1224,7 +1188,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
             edgeList1 = new HashSet<>(edgeList1);
             edgeList2 = new HashSet<>(edgeList2);
 
-            // Si no existe el enlace inverso, dejan de ser vecinos  // TODO: ADDED
+            // Without the reverse edge the nodes are no longer neighbours
             if (!edgesSet.containsKey(edge.reverse())){
                 this.neighboursMap.get(edge.getNode1()).remove(edge.getNode2());
                 this.neighboursMap.get(edge.getNode2()).remove(edge.getNode1());
@@ -1236,14 +1200,12 @@ public class EdgeListGraph implements Graph, TripleClassifier {
 
             //this.edgeLists.put(edge.getNode1(), Collections.unmodifiableSet(edgeList1));
             //this.edgeLists.put(edge.getNode2(), Collections.unmodifiableSet(edgeList2));
-            // TODO: CAMBIADO PORQUE CREO QUE NO ES NECESARIO HACERLO INMUTABLE
             this.edgeLists.put(edge.getNode1(), edgeList1);
             this.edgeLists.put(edge.getNode2(), edgeList2);
 
             this.parentsHash.remove(edge.getNode1());
             this.parentsHash.remove(edge.getNode2());
 
-            // TODO: ADDED
             this.childrensHash.remove(edge.getNode1());
             this.childrensHash.remove(edge.getNode2());
 
@@ -1291,19 +1253,17 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         }
 
         boolean changed = false;
-        Set<Edge> edgeSet1 = this.edgeLists.get(node);    //list of edges connected to that node // TODO: SIMPLIFIED
+        Set<Edge> edgeSet1 = this.edgeLists.get(node);    //list of edges connected to that node
 
         for (Iterator<Edge> i = edgeSet1.iterator(); i.hasNext(); ) {
             Edge edge = (i.next());
             Node node2 = edge.getDistalNode(node);
 
-            // TODO: SIMPLIFIED AND USING EQUALS
             if (!node2.equals(node)) {
                 this.edgeLists.get(node2).remove(edge);
                 this.edgesSet.remove(edge);
                 this.parentsHash.remove(edge.getNode1());
                 this.parentsHash.remove(edge.getNode2());
-                // TODO: ADDED
                 this.childrensHash.remove(edge.getNode1());
                 this.childrensHash.remove(edge.getNode2());
 
@@ -1325,9 +1285,8 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         }
 
         this.edgeLists.remove(node);
-        //this.nodes.remove(node);   // TODO: CHANGED TO REMOVE NODE AFTER REMOVING EDGES
         this.parentsHash.remove(node);
-        this.childrensHash.remove(node);   // TODO: ADDED
+        this.childrensHash.remove(node);
         this.namesHash.remove(node.getName());
 
         removeTriplesNotInGraph();
@@ -1392,7 +1351,7 @@ public class EdgeListGraph implements Graph, TripleClassifier {
         List<Edge> _edges = new ArrayList<>();
 
         for (Edge edge : edges) {
-            if (edge.getDistalNode(node1).equals(node2)) {  // TODO: CHANGED TO USE EQUALS
+            if (edge.getDistalNode(node1).equals(node2)) {
                 _edges.add(edge);
             }
         }

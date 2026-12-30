@@ -411,7 +411,6 @@ public class MCTSBN {
         initialize(dag, init);
     }
 
-    // TODO: Revisar tests estadísticos
     private void initializeWithPC() {
         double init = System.currentTimeMillis();
         IndependenceTest bdeu_test = new IndTestChiSquare(problem.getData(),0.05);
@@ -420,7 +419,6 @@ public class MCTSBN {
         initialize(dag, init);
     }
 
-    // TODO: Revisar tests estadísticos
     private void initializeWithCPC() {
         double init = System.currentTimeMillis();
         IndependenceTest bdeu_test = new IndTestChiSquare(problem.getData(),0.05);

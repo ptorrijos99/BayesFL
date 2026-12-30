@@ -1186,7 +1186,6 @@ public class Utils {
                 }
             }*/
 
-            // TODO: CAMBIADO PARA MÁS EFICIENCIA
             // Set of neighbors of v that have an index less than i
             Set<Node> neighbors = new HashSet<>();
             for (int j = 0; j < i; j++) {
@@ -1216,7 +1215,6 @@ public class Utils {
      * Perform Tarjan and Yannakakis (1984) maximum cardinality search (MCS) to
      * get the maximum cardinality ordering.
      *
-     * CHANGED: getAdjacentNodesSet() instead of getAdjacentNodes()
      *
      * @param graph moral graph
      * @return maximum cardinality ordering of the graph

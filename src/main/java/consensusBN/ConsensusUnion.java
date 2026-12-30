@@ -402,10 +402,8 @@ public class ConsensusUnion {
                 Edge arc = allArcs.get(i);
                 if (connectedComponent.contains(arc.getNode1()) || connectedComponent.contains(arc.getNode2())) {
                     if (included[i]) {
-                        // TODO: DEMOSTRAR QUE NUNCA SE PUEDE ELIMINAR UN ENLACE
                         results[i] = tryArc(moralizedUnion, moralizedInitialDAGs, dags, finalDag, arc, maxCliqueSize, 1, i);
 
-                        // TODO: DEMOSTRAR QUE NUNCA SE PUEDE REVERTIR UN ENLACE
                         /*if (notIncludedArcs.contains(new Edge(arc.getNode2(), arc.getNode1(), Endpoint.TAIL, Endpoint.ARROW))) {
                             Result op2 = tryArc(moralizedUnion, moralizedInitialDAGs, dags, finalDag, arc, maxCliqueSize, 2, i);
                             if (results[i] == null || (op2 != null && op2.score < results[i].score)) {

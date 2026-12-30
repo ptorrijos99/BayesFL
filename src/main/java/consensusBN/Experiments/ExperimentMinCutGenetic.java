@@ -28,7 +28,6 @@ public class ExperimentMinCutGenetic {
     public static String PATH = "./";
     public static boolean verbose = false;
 
-    // TODO: UNCOMMENT THIS LINES
     /*public static void main(String[] args) {
         int index = Integer.parseInt(args[0]);
         String paramsFileName = args[1];

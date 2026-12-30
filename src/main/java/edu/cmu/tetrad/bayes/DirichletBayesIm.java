@@ -66,6 +66,8 @@ import java.util.*;
  * <p>
  * Thanks to Bill Taysom for an earlier version.
  *
+ * Modified from the original Tetrad class.
+ *
  * @author josephramsey
  * @version $Id: $Id
  */
@@ -328,7 +330,7 @@ public final class DirichletBayesIm implements BayesIm {
      */
     public int getNodeIndex(Node node) {
         for (int i = 0; i < this.nodes.length; i++) {
-            if (node.equals(this.nodes[i])) {   // TODO: CHANGED FROM == TO .equals
+            if (node.equals(this.nodes[i])) {
                 return i;
             }
         }

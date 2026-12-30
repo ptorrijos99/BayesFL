@@ -161,7 +161,7 @@ public class MinCutTreeWidthUnion {
 							evalScore += minCutEdges.size();
 						}
 						evalScore = evalScore / (double) this.setOfInitialDAGs.size();
-						// TODO: USING THIS CACHE MAKES THE ALGORITHM FASTER BUT IT CAN BE INACCURATE
+						// The cache makes the algorithm faster, but it can be inaccurate
 						this.localCache.put(key, minCut);
 					} else {
 						for (Set<EdgeFordFulkerson> minCutEdges : minCut) {
@@ -228,7 +228,7 @@ public class MinCutTreeWidthUnion {
 				GESThread.rebuildPattern(graph);
 			}
 
-			// TODO_: Borrar los enlaces de los grafos de entrada
+			// Remove the cut edges from the input graphs
 			for (int i = 0; i < this.setOfInitialDAGs.size(); i++) {
 				Dag g = this.setOfInitialDAGs.get(i);
 				Set<EdgeFordFulkerson> minCutEdges = bestMinCut.get(i);

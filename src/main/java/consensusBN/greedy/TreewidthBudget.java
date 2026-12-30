@@ -23,8 +23,8 @@ public class TreewidthBudget {
 
     /**
      * Use FastTreewidth instead of Utils.getTreeWidth. Off by default so the
-     * journal runs keep their convention; the memetic front study turns it on
-     * and measures every reported treewidth with the same function.
+     * journal runs keep their convention; when it is on, every reported
+     * treewidth is measured with the same function.
      */
     public static boolean fast = false;
 

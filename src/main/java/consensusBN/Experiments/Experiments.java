@@ -24,7 +24,6 @@ public class Experiments {
     public static boolean Puerta = true;
     public static boolean verbose = false;
 
-    // TODO: DESCOMENTAR ESTAS LÍNEAS
     /*public static void main(String[] args) {
 
 
