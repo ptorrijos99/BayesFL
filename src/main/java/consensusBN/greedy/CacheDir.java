@@ -2,6 +2,9 @@ package consensusBN.greedy;
 
 import consensusBN.Experiments.ExperimentMinCutGES;
 import edu.cmu.tetrad.graph.Dag;
+import edu.cmu.tetrad.graph.Edge;
+import edu.cmu.tetrad.graph.Edges;
+import edu.cmu.tetrad.graph.Node;
 
 import java.io.File;
 import java.util.*;
@@ -36,8 +39,35 @@ public class CacheDir {
         return base.startsWith("Cache") && k >= 0 ? base.substring(k + 2) : "5000";
     }
 
+    /**
+     * The clients of a network, all on the node objects of the first one. The path test of Tetrad compares
+     * nodes by reference, and the clients of a mixed cache come from several files, each with its own nodes.
+     */
     public static Map<Integer, Dag> read(String net) {
-        return ExperimentMinCutGES.readCache(new File(path() + "/cachedDAGs-" + net + ".ser"));
+        Map<Integer, Dag> cached = ExperimentMinCutGES.readCache(new File(path() + "/cachedDAGs-" + net + ".ser"));
+        Map<String, Node> byName = new HashMap<>();
+        for (Dag first : cached.values()) {
+            for (Node v : first.getNodes()) byName.put(v.getName(), v);
+            break;
+        }
+        cached.replaceAll((i, d) -> onNodes(d, byName));
+        return cached;
+    }
+
+    /** The graph itself if it already uses those node objects, otherwise a copy of it on them. */
+    private static Dag onNodes(Dag dag, Map<String, Node> byName) {
+        boolean same = true;
+        List<Node> nodes = new ArrayList<>();
+        for (Node v : dag.getNodes()) {
+            same &= byName.get(v.getName()) == v;
+            nodes.add(byName.get(v.getName()));
+        }
+        if (same) return dag;
+        Dag out = new Dag(nodes);
+        for (Edge e : dag.getEdges())
+            out.addEdge(Edges.directedEdge(byName.get(Edges.getDirectedEdgeTail(e).getName()),
+                    byName.get(Edges.getDirectedEdgeHead(e).getName())));
+        return out;
     }
 
     /** First r clients, or null when the cache does not hold that many. */

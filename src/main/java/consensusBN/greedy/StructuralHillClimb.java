@@ -150,8 +150,7 @@ public class StructuralHillClimb {
 
             // Removals and reversals over the current arcs.
             for (Edge e : new ArrayList<>(r.getEdges())) {
-                Node x = e.getNode1(), y = e.getNode2();
-                if (!r.isParentOf(x, y)) { Node tmp = x; x = y; y = tmp; }
+                Node x = Edges.getDirectedEdgeTail(e), y = Edges.getDirectedEdgeHead(e);
 
                 double gr = moralWeight * t.gainRemoveArc(x, y) + immRemove(r, x, y);
                 double grTotal = gr - skelWeight * w.wSkel(w.idx(x), w.idx(y));

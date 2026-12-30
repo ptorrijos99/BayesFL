@@ -57,10 +57,10 @@ public class BuildAltCache {
             } else if (alg.equals("mix")) {
                 Dag d = parts.get(turn[i % 3]).get(i);
                 if (d == null) throw new IllegalStateException("missing " + turn[i % 3] + " client " + i + " of " + net);
-                dag = d;
+                dag = turn[i % 3].equals("hc") ? withoutConstants(d, read(net, i, sampleSize)) : d;
             } else {
                 DataSet data = read(net, i, sampleSize);
-                dag = alg.equals("pc") ? pc(data) : new BdeuHillClimb(data).search();
+                dag = alg.equals("pc") ? pc(data) : withoutConstants(new BdeuHillClimb(data).search(), data);
             }
             cached.put(i, dag);
             System.out.printf(Locale.US, "%s %s n=%d client %d: %d edges, %.2fs%n", net, alg, sampleSize, i,
@@ -85,6 +85,24 @@ public class BuildAltCache {
             data = data.subsetRowsColumns(rows, cols);
         }
         return data;
+    }
+
+    /**
+     * The DAG without the arcs of the variables that take a single value in the
+     * data. Those arcs do not change the BDeu score, but rounding can make the
+     * climb add one.
+     */
+    static Dag withoutConstants(Dag dag, DataSet data) {
+        Set<String> constant = new HashSet<>();
+        for (int j = 0; j < data.getNumColumns(); j++) {
+            int i = 1;
+            while (i < data.getNumRows() && data.getInt(i, j) == data.getInt(0, j)) i++;
+            if (i >= data.getNumRows()) constant.add(data.getVariable(j).getName());
+        }
+        Dag d = new Dag(dag);
+        for (Edge e : dag.getEdges())
+            if (constant.contains(e.getNode1().getName()) || constant.contains(e.getNode2().getName())) d.removeEdge(e);
+        return d;
     }
 
     /**

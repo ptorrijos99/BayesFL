@@ -1,11 +1,12 @@
 package consensusBN.greedy;
 
-import consensusBN.ConsensusUnion;
-import consensusBN.MinCutTreeWidthUnion;
+import consensusBN.FastFusion;
+import consensusBN.FastFusionSimilarity;
 import edu.cmu.tetrad.graph.*;
 import org.albacete.simd.utils.Utils;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.PrintWriter;
 import java.util.*;
@@ -25,9 +26,8 @@ import java.util.*;
  * Methods are split into groups so the slow baselines can be capped externally
  * with `timeout` without losing the fast rows of the same cell:
  *   fast     client-mean, medoid, G+, majArb, majMCS, MMG, HC-empty, HC-gplus, best-of-two
- *   mcbnc    MCBNC under its AAAI protocol (theta sweep, selected by distance to the inputs)
- *   mcfix    MCBNC rerun after the snapshot fix, emitting both MCBNC and MCBNC@shd from one sweep
- *   mcfirst  only the point the old sweep never recorded (first point of the theta trajectory)
+ *   mcbnc    MCBNC as published (CPDAG sweep down to the empty graph), selected under both protocols
+ *   refs     the empty graph and DAGBag
  *   greedyEa Greedy-Ea under the analogous protocol (treewidth sweep, selected by the inputs)
  *   forward  the G+-free subset of `fast`, for networks where G+ is unaffordable
  *
@@ -59,7 +59,14 @@ public class JournalRun {
         PrintWriter out = new PrintWriter(new FileWriter(outFile, true));
         if (fresh) out.println(group.equals("ll") ? LikelihoodEval.HEADER : HEADER);
 
-        for (int rep = 0; rep < reps; rep++) {
+        // Every returned graph is stored next to the rows, so that another distance needs no new run
+        PrintWriter arcs = new PrintWriter(new java.util.zip.GZIPOutputStream(
+                new FileOutputStream(outPath.replace(".csv", "") + ".graphs.gz"), 512, true), true);
+
+        double warm = Double.parseDouble(System.getProperty("warmup", "0"));
+        if (warm > 0) warmUp(group, tag, warm);
+
+        for (int rep = Integer.getInteger("repFrom", 0); rep < reps; rep++) {
             List<Dag> dags = new ArrayList<>();
             for (int i = rep * r; i < (rep + 1) * r; i++) {
                 Dag d = cached.get(i);
@@ -72,56 +79,91 @@ public class JournalRun {
             PairWeights w = new PairWeights(dags);
             double wTime = (System.currentTimeMillis() - tw0) / 1000.0;
             Dag gold = GoldStandard.loadAlignedTo(net, w.nodes());
-            Graph goldCpdag = GraphTransforms.dagToCpdag(new EdgeListGraph(gold));
+            Graph goldCpdag = cpdag(gold);
 
             String prefix = prefix(tag, net, w, r, rep);
+            final int currentRep = rep;
             Row row = (method, param, g, time) -> {
                 out.println(prefix + "," + method + "," + param + "," + metrics(w, g, gold, goldCpdag, time));
                 out.flush();
+                store(arcs, r, currentRep, method, param, g);
             };
 
-            switch (group) {
-                case "fast", "forward" -> runFast(dags, w, gold, goldCpdag, prefix, out, row, wTime,
-                        group.equals("fast"));
-                case "variants" -> runVariants(dags, w, row, wTime);
-                case "variants2" -> runVariants2(dags, w, row, wTime);
-                case "budget" -> runBudget(dags, w, row, wTime);
-                case "classvariants" -> runClassVariants(dags, w, row, wTime);
-                case "tw1" -> runTw1(dags, w, row, wTime);
-                case "shdsel" -> runShdSelection(dags, w, row, wTime);
-                case "traj" -> runTrajectory(dags, w, row, wTime);
-                case "mcbnc" -> runMcbnc(dags, w, row);
-                case "mcfix" -> runMcbncBoth(dags, w, row);
-                case "mcfirst" -> runMcbncFirst(dags, row);
-                case "greedyEa" -> runGreedyEa(dags, w, row);
-                case "mcbudget" -> runMcbncBudget(dags, w, row);
-                case "gplus" -> runUnion(dags, w, row, net, r, rep, tag);
-                case "phcg" -> runPhcFromUnion(dags, w, row, wTime, net, r, rep, tag);
-                case "mcg" -> runMcbncFromUnion(dags, w, row, net, r, rep, tag);
-                case "revision" -> runRevision(dags, w, gold, goldCpdag, row, wTime);
-                case "avgstart" -> runAvgStart(dags, w, row, wTime);
-                case "avgnet" -> {
-                    AveragedNetwork an = new AveragedNetwork();
-                    long t = System.currentTimeMillis();
-                    Dag avg = an.build(w);
-                    row.emit("avgNet", String.format(Locale.US, "%.2f", an.threshold), avg,
-                            wTime + (System.currentTimeMillis() - t) / 1000.0);
-                }
-                case "revtraj" -> runRevisionTrajectory(dags, w, row, wTime);
-                case "budget2" -> runBudgetSel(dags, w, row, wTime, false);
-                case "budget2p" -> runBudgetSel(dags, w, row, wTime, true);
-                case "central" -> runCentral(w, row, net, r, rep, Integer.parseInt(tag));
-                case "budgetavg" -> runBudgetAvg(dags, w, row, wTime);
-                case "avgtraj" -> runAvgTraj(dags, w, row, wTime);
-                case "compelled" -> runCompelled(dags, w, row, wTime);
-                case "corrupt", "corruptmc" -> runCorrupt(dags, gold, goldCpdag, out, tag, net, r, rep,
-                        group.equals("corruptmc"));
-                case "ll" -> LikelihoodEval.run(dags, w, out, prefix, net, r, rep, Integer.parseInt(tag), wTime);
-                default -> throw new IllegalArgumentException("unknown group " + group);
-            }
+            runGroup(group, dags, w, gold, goldCpdag, prefix, out, arcs, row, wTime, net, r, rep, tag);
             System.out.printf("%s %s r=%d rep %d/%d %s done%n", tag, net, r, rep + 1, reps, group);
         }
         out.close();
+        arcs.close();
+    }
+
+    private static void runGroup(String group, List<Dag> dags, PairWeights w, Dag gold, Graph goldCpdag, String prefix,
+                                 PrintWriter out, PrintWriter arcs, Row row, double wTime, String net, int r, int rep,
+                                 String tag) throws Exception {
+        switch (group) {
+            case "fast", "forward" -> runFast(dags, w, gold, goldCpdag, prefix, out, row, wTime,
+                    group.equals("fast"));
+            case "variants" -> runVariants(dags, w, row, wTime);
+            case "variants2" -> runVariants2(dags, w, row, wTime);
+            case "budget" -> runBudget(dags, w, row, wTime);
+            case "classvariants" -> runClassVariants(dags, w, row, wTime);
+            case "tw1" -> runTw1(dags, w, row, wTime);
+            case "shdsel" -> runShdSelection(dags, w, row, wTime);
+            case "shdclass" -> runShdClass(dags, w, row, wTime);
+            case "traj" -> runTrajectory(dags, w, row, wTime);
+            case "mcbnc" -> runMcbnc(dags, w, row);
+            case "greedyEa" -> runGreedyEa(dags, w, row);
+            case "mcbudget" -> runMcbncBudget(dags, w, row);
+            case "gplus" -> runUnion(dags, w, row, net, r, rep, tag);
+            case "phcg" -> runPhcFromUnion(dags, w, row, wTime, net, r, rep, tag);
+            case "mcg" -> runMcbncFromUnion(dags, w, row, net, r, rep, tag);
+            case "revision" -> runRevision(dags, w, gold, goldCpdag, row, wTime);
+            case "avgstart" -> runAvgStart(dags, w, row, wTime);
+            case "avgnet" -> {
+                AveragedNetwork an = new AveragedNetwork();
+                long t = System.currentTimeMillis();
+                Dag avg = an.build(w);
+                row.emit("avgNet", String.format(Locale.US, "%.2f", an.threshold), avg,
+                        wTime + (System.currentTimeMillis() - t) / 1000.0);
+            }
+            case "refs" -> runReferences(w, row, wTime);
+            case "revtraj" -> runRevisionTrajectory(dags, w, row, wTime);
+            case "budget2" -> runBudgetSel(dags, w, row, wTime, false);
+            case "budget2p" -> runBudgetSel(dags, w, row, wTime, true);
+            case "central" -> runCentral(w, row, net, r, rep, Integer.parseInt(tag));
+            case "budgetavg" -> runBudgetAvg(dags, w, row, wTime);
+            case "avgtraj" -> runAvgTraj(dags, w, row, wTime);
+            case "compelled" -> runCompelled(dags, w, row, wTime);
+            case "corrupt", "corruptmc" -> runCorrupt(dags, gold, goldCpdag, out, arcs, tag, net, r, rep,
+                    group.equals("corruptmc"));
+            case "ll" -> LikelihoodEval.run(dags, w, out, prefix, net, r, rep, Integer.parseInt(tag), wTime);
+            default -> throw new IllegalArgumentException("unknown group " + group);
+        }
+    }
+
+    /**
+     * Runs the group on the first replicate of a small network, with no output, for the given seconds: the
+     * methods are compared once the JVM has compiled them. Off unless -Dwarmup=seconds is given.
+     */
+    private static void warmUp(String group, String tag, double seconds) throws Exception {
+        String net = "child";
+        Map<Integer, Dag> cached = CacheDir.read(net);
+        List<Dag> dags = new ArrayList<>();
+        for (int i = 0; i < 10; i++) dags.add(cached.get(i));
+        PairWeights w = new PairWeights(dags);
+        Dag gold = GoldStandard.loadAlignedTo(net, w.nodes());
+        Graph goldCpdag = cpdag(gold);
+        PrintWriter none = new PrintWriter(java.io.Writer.nullWriter());
+        long start = System.nanoTime();
+        while ((System.nanoTime() - start) / 1e9 < seconds)
+            runGroup(group, dags, new PairWeights(dags), gold, goldCpdag, "", none, none, (m, p, g, t) -> { }, 0, net, 10, 0, tag);
+    }
+
+    /** One line per graph: r, replicate, method, param and the arcs as tail>head joined by ';'. */
+    static void store(PrintWriter arcs, int r, int rep, String method, String param, Dag g) {
+        StringJoiner j = new StringJoiner(";");
+        for (Edge e : g.getEdges())
+            j.add(Edges.getDirectedEdgeTail(e).getName() + ">" + Edges.getDirectedEdgeHead(e).getName());
+        arcs.println(String.join("\t", String.valueOf(r), String.valueOf(rep), method, param, j.toString()));
     }
 
     interface Row { void emit(String method, String param, Dag g, double time); }
@@ -141,7 +183,7 @@ public class JournalRun {
     static String metrics(PairWeights w, Dag g, Dag gold, Graph goldCpdag, double time) {
         double smhdIn = w.smhdOf(w.objectiveOfMoral(Utils.moralize(g)));
         double skelIn = w.skelOf(w.objectiveOfSkeleton(g));
-        int shd = Utils.SHDundir(GraphTransforms.dagToCpdag(new EdgeListGraph(g)), goldCpdag);
+        int shd = Utils.SHDundir(cpdag(g), goldCpdag);
         return String.format(Locale.US, "%d,%d,%.4f,%.4f,%d,%d,%d,%.4f",
                 g.getNumEdges(), Utils.getTreeWidth(g), smhdIn, skelIn,
                 Utils.SMHD(g, gold), Utils.SMHDwithoutMoralize(g, gold), shd, time);
@@ -152,12 +194,9 @@ public class JournalRun {
         // The average client, metric by metric: the reference every consensus has
         // to beat to be worth computing.
         double[] acc = new double[8];
-        Dag medoid = null; double medVal = Double.POSITIVE_INFINITY;
         for (Dag d : dags) {
             String[] m = metrics(w, d, gold, goldCpdag, 0).split(",");
             for (int k = 0; k < 8; k++) acc[k] += Double.parseDouble(m[k]);
-            double v = Double.parseDouble(m[2]);
-            if (v < medVal) { medVal = v; medoid = d; }
         }
         StringBuilder sb = new StringBuilder();
         for (int k = 0; k < 8; k++) sb.append(k == 0 ? "" : ",").append(String.format(Locale.US, "%.4f", acc[k] / dags.size()));
@@ -167,6 +206,7 @@ public class JournalRun {
         // Medoid: the client closest to the others. The data-free way to "just pick
         // one client", which is the obvious alternative to fusing at all.
         long t = System.currentTimeMillis();
+        Dag medoid = medoidMoral(w, dags);
         row.emit("medoid", "-", medoid, wTime + (System.currentTimeMillis() - t) / 1000.0);
 
         t = System.currentTimeMillis();
@@ -205,7 +245,7 @@ public class JournalRun {
         if (!withGplus) return;
 
         t = System.currentTimeMillis();
-        Dag gp = new Dag(ConsensusUnion.fusionUnion(dags));
+        Dag gp = unionOf(dags);
         double tGp = (System.currentTimeMillis() - t) / 1000.0;
         row.emit("G+", "-", gp, tGp);
 
@@ -238,8 +278,8 @@ public class JournalRun {
      * data-free rule MCBNC uses for theta. Charged for all the starts it ran;
      * the shared pair-weight time is counted once.
      */
-    static void emitBest(PairWeights w, Row row, String name, Map<String, Dag> hc, Map<String, Double> times,
-                         double wTime) {
+    static Object[] emitBest(PairWeights w, Row row, String name, Map<String, Dag> hc, Map<String, Double> times,
+                             double wTime) {
         String bestK = null; double bestV = Double.POSITIVE_INFINITY;
         for (Map.Entry<String, Dag> e : hc.entrySet()) {
             double v = w.smhdOf(w.objectiveOfMoral(Utils.moralize(e.getValue())))
@@ -249,11 +289,47 @@ public class JournalRun {
         double total = -wTime * (times.size() - 1);
         for (double x : times.values()) total += x;
         row.emit(name, bestK, hc.get(bestK), total);
+        return new Object[]{bestK, hc.get(bestK), total};
+    }
+
+    /** The criterion of the moral protocol: D_M, and D_S among equals. */
+    static java.util.function.ToDoubleFunction<Dag> moralCriterion(PairWeights w) {
+        return g -> w.smhdOf(w.objectiveOfMoral(Utils.moralize(g))) + w.skelOf(w.objectiveOfSkeleton(g)) * 1e-6;
+    }
+
+    /**
+     * The averaged network at every cut k = 0..r-1 (pairs with more than k adjacent inputs), within a maximum
+     * clique size (0 for none): the cut with the lowest criterion, as {k, graph, value, seconds}.
+     */
+    static Object[] bestCut(PairWeights w, int maxClique, java.util.function.ToDoubleFunction<Dag> crit) {
+        long t = System.nanoTime();
+        Dag best = null;
+        double value = Double.POSITIVE_INFINITY;
+        int at = -1;
+        for (int k = 0; k < w.r(); k++) {
+            Dag g = new AveragedNetwork().build(w, k, maxClique == 0 ? TreewidthBudget.unbounded() : new TreewidthBudget(maxClique));
+            double v = crit.applyAsDouble(g);
+            if (v < value) { value = v; best = g; at = k; }
+        }
+        return new Object[]{at, best, value, (System.nanoTime() - t) / 1e9};
+    }
+
+    /**
+     * PHC-Sel as reported: the output of the climbs (phc) and the averaged networks of every cut are candidates
+     * of the same selection, by distance to the inputs. The climbs win ties. A null param stands for the
+     * origin of the returned graph.
+     */
+    static void emitWithCuts(PairWeights w, Row row, String name, String param, String start, Dag phc, double time,
+                             int maxClique, java.util.function.ToDoubleFunction<Dag> crit) {
+        Object[] cut = bestCut(w, maxClique, crit);
+        boolean fromCut = (Double) cut[2] < crit.applyAsDouble(phc) - 1e-9;
+        row.emit(name, param != null ? param : fromCut ? "cut" + cut[0] : start, fromCut ? (Dag) cut[1] : phc,
+                time + (Double) cut[3]);
     }
 
     /** Objective ablation: moral only, moral with a skeleton tie-break, and their sum. */
     static void runVariants(List<Dag> dags, PairWeights w, Row row, double wTime) {
-        Dag gp = new Dag(ConsensusUnion.fusionUnion(dags));
+        Dag gp = unionOf(dags);
         double[] lambdas = {0.0, 1.0 / (2 * w.r()), 0.5, 1.0};
         String[] names = {"moral", "lex", "half", "sum"};
         for (int k = 0; k < lambdas.length; k++) {
@@ -297,11 +373,15 @@ public class JournalRun {
      * would first need a repair step whenever they exceed the budget.
      */
     static void runBudget(List<Dag> dags, PairWeights w, Row row, double wTime) {
-        int twMax = Utils.getTreeWidth(new Dag(ConsensusUnion.fusionUnion(dags)));
+        int twMax = Utils.getTreeWidth(unionOf(dags));
         double lex = 1.0 / (2 * w.r());
         List<Integer> grid = new ArrayList<>();
         for (int b : new int[]{2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20}) if (b < twMax) grid.add(b);
         grid.add(twMax);
+        long tu = System.currentTimeMillis();
+        InputUnion in = new InputUnion(dags);
+        List<Edge> arcs = in.byFrequency();
+        double tIn = (System.currentTimeMillis() - tu) / 1000.0;
         for (int b : grid) {
             TreewidthBudget tb = new TreewidthBudget(b);
             StructuralHillClimb s = new StructuralHillClimb(w);
@@ -317,36 +397,63 @@ public class JournalRun {
             row.emit("MMG", "b" + b + "/" + twMax, g, wTime + (System.currentTimeMillis() - t) / 1000.0);
 
             t = System.currentTimeMillis();
-            g = ConsensusUnion.fusionUnion(dags, "MaxTreewidth", String.valueOf(b));
-            row.emit("Greedy-Ea", "b" + b + "/" + twMax, g, (System.currentTimeMillis() - t) / 1000.0);
+            g = in.greedyEa(arcs, b);
+            row.emit("Greedy-Ea", "b" + b + "/" + twMax, g, tIn + (System.currentTimeMillis() - t) / 1000.0);
         }
     }
 
     /**
-     * MCBNC under hard treewidth budgets, on the grid of runBudget. MCBNC deletes
-     * from the union until the treewidth fits, so one run down to the tightest
-     * budget passes through all of them: with experiments_tw it records the graph
-     * each time the max clique size drops by one, and snapshot i is the first
-     * graph with max clique size at most tw(G+) - 1 - i. Each row is charged the
-     * time until its snapshot, which includes the construction of the union.
+     * MCBNC under hard treewidth budgets, on the grid of runBudget. One sweep from the union to the empty
+     * graph goes through every budget; for each of them the graph within it that is closest to the inputs
+     * is returned. Every row is charged the whole sweep.
      */
     static void runMcbncBudget(List<Dag> dags, PairWeights w, Row row) {
         long t = System.currentTimeMillis();
-        MinCutTreeWidthUnion mc = new MinCutTreeWidthUnion(dags, 10, 2);
-        double tGp = (System.currentTimeMillis() - t) / 1000.0;
-        int twMax = Utils.getTreeWidth(mc.fusionUnion);
-        Dag union = new Dag(mc.fusionUnion);
-        mc.experiments_tw = true;
-        mc.fusion();
+        Dag union = unionOf(dags);
+        int twMax = Utils.getTreeWidth(union);
+        Map<Integer, Dag> best = new HashMap<>();            // by measured clique size
+        Map<Integer, Double> value = new HashMap<>();
+        // The width depends on how ties are broken, so it is measured on the DAG that is returned
+        java.util.function.Consumer<Graph> score = c -> {
+            Dag g = extension(c);
+            int k = Utils.getTreeWidth(g);
+            double v = w.objectiveOfMoral(Utils.moralize(g));
+            if (v < value.getOrDefault(k, Double.POSITIVE_INFINITY)) { value.put(k, v); best.put(k, g); }
+        };
+        McbncSweep sweep = new McbncSweep(dags, union, 10);
+        do score.accept(sweep.cpdag()); while (sweep.step());
+        double time = (System.currentTimeMillis() - t) / 1000.0;
         List<Integer> grid = new ArrayList<>();
         for (int b : new int[]{2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20}) if (b < twMax) grid.add(b);
+        grid.add(twMax);
         for (int b : grid) {
-            int idx = twMax - 1 - b;
-            if (idx >= mc.outputExperimentDAGs.size()) continue;      // the sweep stopped above this budget
-            row.emit("MCBNC", "b" + b + "/" + twMax, mc.outputExperimentDAGs.get(idx),
-                    tGp + mc.outputExperimentTimes.get(idx));
+            int arg = -1;
+            for (int k : value.keySet()) if (k <= b && (arg < 0 || value.get(k) < value.get(arg))) arg = k;
+            row.emit("MCBNC", "b" + b + "/" + twMax, best.get(arg), time);
         }
-        row.emit("MCBNC", "b" + twMax + "/" + twMax, union, tGp);
+    }
+
+    /** The CPDAG of a DAG, on the bitsets of FastFusion: the same graph as GraphTransforms.dagToCpdag. */
+    static Graph cpdag(Dag g) {
+        List<Node> nodes = g.getNodes();
+        int n = nodes.size(), w = FastFusionSimilarity.words(n);
+        long[][] c = FastFusion.cpdag(FastFusionSimilarity.toBits(g, null), n);
+        Graph out = new EdgeListGraph(nodes);
+        for (int v = 0; v < n; v++)
+            for (int k = 0; k < w; k++) {
+                for (long m = c[0][v * w + k]; m != 0; m &= m - 1)
+                    out.addDirectedEdge(nodes.get((k << 6) + Long.numberOfTrailingZeros(m)), nodes.get(v));
+                for (long m = c[1][v * w + k]; m != 0; m &= m - 1) {
+                    int u = (k << 6) + Long.numberOfTrailingZeros(m);
+                    if (u < v) out.addUndirectedEdge(nodes.get(u), nodes.get(v));
+                }
+            }
+        return out;
+    }
+
+    /** A DAG of the class of a CPDAG. */
+    static Dag extension(Graph cpdag) {
+        return consensusBN.PdagExtension.toDag(cpdag);
     }
 
     /**
@@ -358,7 +465,7 @@ public class JournalRun {
         long t0 = System.currentTimeMillis();
         ImmoralityWeights imm = new ImmoralityWeights(dags, w);
         double iTime = (System.currentTimeMillis() - t0) / 1000.0;
-        Dag gp = new Dag(ConsensusUnion.fusionUnion(dags));
+        Dag gp = unionOf(dags);
         double eps = 1.0 / (2 * w.r());
         double tiny = 1e-3 / w.r();
         String[] names = {"lex", "lexC", "class", "classM", "sum"};
@@ -406,7 +513,8 @@ public class JournalRun {
         row.emit("MMG", "b2", g, wTime + (System.currentTimeMillis() - t) / 1000.0);
 
         t = System.currentTimeMillis();
-        g = ConsensusUnion.fusionUnion(dags, "MaxTreewidth", "2");
+        InputUnion in = new InputUnion(dags);
+        g = in.greedyEa(in.byFrequency(), 2);
         row.emit("Greedy-Ea", "b2", g, (System.currentTimeMillis() - t) / 1000.0);
     }
 
@@ -465,10 +573,10 @@ public class JournalRun {
     static void runShdSelection(List<Dag> dags, PairWeights w, Row row, double wTime) {
         long t0 = System.currentTimeMillis();
         List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
+        for (Dag d : dags) in.add(cpdag(d));
         CpdagShdCounts counts = new CpdagShdCounts(in);
         double inTime = (System.currentTimeMillis() - t0) / 1000.0;
-        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(GraphTransforms.dagToCpdag(new EdgeListGraph(g)));
+        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(cpdag(g));
 
         // Medoid by SHD
         long t = System.currentTimeMillis();
@@ -484,46 +592,37 @@ public class JournalRun {
         hcTime.put("HC-maj", climb(w, OrientationChooser.majoritySkeletonOriented(w), lex, row, "HC-maj@shd-run", wTime, hc));
         emitBestBy(shdIn, row, "HC-best-free@shd", hc, hcTime, wTime, inTime);
         t = System.currentTimeMillis();
-        Dag gp = new Dag(ConsensusUnion.fusionUnion(dags));
+        Dag gp = unionOf(dags);
         double tGp = (System.currentTimeMillis() - t) / 1000.0;
         hcTime.put("HC-gplus", climb(w, new Dag(gp), lex, row, "HC-gplus@shd-run", wTime + tGp, hc));
         emitBestBy(shdIn, row, "HC-best@shd", hc, hcTime, wTime, inTime);
 
-        // PHC-G+ with the SHD-oriented objective: skeleton + immoralities, moral as tie-break
+        // Greedy-Ea: treewidth sweep selected by SHD
         t = System.currentTimeMillis();
+        InputUnion union = new InputUnion(dags);
+        List<Edge> arcs = union.byFrequency();
+        int twMax = Utils.getTreeWidth(union.union());
+        Dag bestG = null; best = Double.POSITIVE_INFINITY; int bestB = -1;
+        for (int b : budgetGrid(twMax)) {
+            Dag g = union.greedyEa(arcs, b);
+            double v = shdIn.applyAsDouble(g);
+            if (v < best) { best = v; bestG = g; bestB = b; }
+        }
+        row.emit("Greedy-Ea@shd", "tw" + bestB + "/" + twMax, bestG, inTime + (System.currentTimeMillis() - t) / 1000.0);
+    }
+
+    /** PHC-G+ with the SHD-oriented objective: skeleton + immoralities, moral as tie-break. */
+    static void runShdClass(List<Dag> dags, PairWeights w, Row row, double wTime) {
+        long t = System.currentTimeMillis();
+        Dag gp = unionOf(dags);
         ImmoralityWeights imm = new ImmoralityWeights(dags, w);
         StructuralHillClimb s = new StructuralHillClimb(w);
         s.moralWeight = 1e-3 / w.r();
         s.skelWeight = 1.0;
         s.imm = imm;
         s.immWeight = 1.0;
-        Dag cls = s.search(new Dag(gp), TreewidthBudget.unbounded());
-        row.emit("HC-gplus@shd", "-", cls, wTime + tGp + (System.currentTimeMillis() - t) / 1000.0);
-
-        // Greedy-Ea: treewidth sweep selected by SHD
-        t = System.currentTimeMillis();
-        int twMax = Utils.getTreeWidth(gp);
-        Dag bestG = null; best = Double.POSITIVE_INFINITY; int bestB = -1;
-        for (int b : budgetGrid(twMax)) {
-            Dag g = ConsensusUnion.fusionUnion(dags, "MaxTreewidth", String.valueOf(b));
-            double v = shdIn.applyAsDouble(g);
-            if (v < best) { best = v; bestG = g; bestB = b; }
-        }
-        row.emit("Greedy-Ea@shd", "tw" + bestB + "/" + twMax, bestG, inTime + tGp + (System.currentTimeMillis() - t) / 1000.0);
-
-        // MCBNC: theta trajectory selected by SHD
-        t = System.currentTimeMillis();
-        MinCutTreeWidthUnion mc = new MinCutTreeWidthUnion(dags, 10, 2, Double.POSITIVE_INFINITY);
-        mc.experiments_perc = true;
-        mc.fusion();
-        Dag bestM = null; best = Double.POSITIVE_INFINITY; int bestIdx = -1, idx = 0;
-        for (Dag snap : mc.outputExperimentDAGs) {
-            double v = shdIn.applyAsDouble(snap);
-            if (v < best) { best = v; bestM = snap; bestIdx = idx; }
-            idx++;
-        }
-        if (bestM != null)
-            row.emit("MCBNC@shd", "snap" + bestIdx + "/" + idx, bestM, inTime + (System.currentTimeMillis() - t) / 1000.0);
+        Dag cls = s.search(gp, TreewidthBudget.unbounded());
+        row.emit("HC-gplus@shd", "-", cls, wTime + (System.currentTimeMillis() - t) / 1000.0);
     }
 
     /**
@@ -534,13 +633,11 @@ public class JournalRun {
      */
     static void runTrajectory(List<Dag> dags, PairWeights w, Row row, double wTime) {
         List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
+        for (Dag d : dags) in.add(cpdag(d));
         CpdagShdCounts counts = new CpdagShdCounts(in);
-        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(GraphTransforms.dagToCpdag(new EdgeListGraph(g)));
+        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(cpdag(g));
         double lex = 1.0 / (2 * w.r());
-        long t = System.currentTimeMillis();
-        Dag gp = new Dag(ConsensusUnion.fusionUnion(dags));
-        double tGp = (System.currentTimeMillis() - t) / 1000.0;
+        long t;
 
         Map<String, Dag> starts = new LinkedHashMap<>();
         // The descent from G+ is not scored: in the pilot its trajectory never beat
@@ -561,7 +658,7 @@ public class JournalRun {
             };
             t = System.currentTimeMillis();
             s.search(new Dag(e.getValue()), TreewidthBudget.unbounded());
-            double time = wTime + (e.getKey().equals("gplus") ? tGp : 0) + (System.currentTimeMillis() - t) / 1000.0;
+            double time = wTime + (System.currentTimeMillis() - t) / 1000.0;
             bestOf.put(e.getKey(), best[0]);
             bestVal.put(e.getKey(), bv[0]);
             took.put(e.getKey(), time);
@@ -583,78 +680,74 @@ public class JournalRun {
         row.emit(name, bestK, hc.get(bestK), total);
     }
 
+    /**
+     * One sweep of MCBNC from the union to the empty graph, as published: deletions of backward equivalence
+     * search on the CPDAG, rebuilt after each one. MCBNC returns, for each threshold theta, the graph left when
+     * the next deletion costs more than theta, so its candidates are the graphs before each new maximum of the
+     * cost, and the empty one. The one closest to the inputs is returned under both protocols, by D_M (MCBNC)
+     * and by the mean SHD (MCBNC@shd). The rows MCBNC-all take every graph of the sweep as a candidate.
+     * Both distances are functions of the equivalence class, so they are computed on the CPDAG. Each row is
+     * charged the sweep and the scoring of its own candidates, plus "before", the time of a union built elsewhere.
+     */
+    static void sweepMcbnc(Dag union, List<Dag> dags, PairWeights w, Row row, long start, double before) {
+        long t0 = System.nanoTime();
+        List<Graph> in = new ArrayList<>();
+        for (Dag d : dags) in.add(cpdag(d));
+        CpdagShdCounts counts = new CpdagShdCounts(in);
+        double prepare = (System.nanoTime() - t0) / 1e9;
+        Graph[][] best = new Graph[2][2];                    // [protocol][0: thresholds, 1: every graph]
+        double[][] value = {{Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY}, {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY}};
+        int[][] at = new int[2][2];
+        double[][] spent = new double[2][2];
+        double scoring = 0;
+
+        McbncSweep sweep = new McbncSweep(dags, union, 10);
+        int step = 0, top = 0;
+        boolean more = true;
+        while (more) {
+            Graph g = sweep.cpdag();
+            more = sweep.step();
+            boolean threshold = !more || sweep.lastCost > top;
+            if (more) top = Math.max(top, sweep.lastCost);
+            for (int p = 0; p < 2; p++) {
+                long a = System.nanoTime();
+                double v = p == 0 ? w.objectiveOfMoral(Utils.moralize(g)) : counts.total(g);
+                double s = (System.nanoTime() - a) / 1e9;
+                scoring += s;
+                for (int all = threshold ? 0 : 1; all < 2; all++) {
+                    spent[p][all] += s;
+                    if (v < value[p][all]) { value[p][all] = v; best[p][all] = g; at[p][all] = step; }
+                }
+            }
+            step++;
+        }
+        double search = before + (System.currentTimeMillis() - start) / 1000.0 - scoring - prepare;
+        for (int all = 0; all < 2; all++) for (int p = 0; p < 2; p++)
+            row.emit((all == 0 ? "MCBNC" : "MCBNC-all") + (p == 0 ? "" : "@shd"), "step" + at[p][all] + "/" + step,
+                    extension(best[p][all]), search + spent[p][all] + (p == 0 ? 0 : prepare));
+    }
+
+    /** The union G+ that MCBNC prunes. */
+    static Dag unionOf(List<Dag> dags) {
+        return new InputUnion(dags).union();
+    }
+
     static void runMcbnc(List<Dag> dags, PairWeights w, Row row) {
         long t = System.currentTimeMillis();
-        MinCutTreeWidthUnion mc = new MinCutTreeWidthUnion(dags, 10, 2, Double.POSITIVE_INFINITY);
-        mc.experiments_perc = true;
-        mc.fusion();
-        Dag best = null; double bestVal = Double.POSITIVE_INFINITY; int bestIdx = -1, idx = 0;
-        for (Dag snap : mc.outputExperimentDAGs) {
-            double v = w.smhdOf(w.objectiveOfMoral(Utils.moralize(snap)));
-            if (v < bestVal) { bestVal = v; best = snap; bestIdx = idx; }
-            idx++;
-        }
-        double time = (System.currentTimeMillis() - t) / 1000.0;
-        if (best != null) row.emit("MCBNC", "snap" + bestIdx + "/" + idx, best, time);
+        sweepMcbnc(unionOf(dags), dags, w, row, t, 0);
     }
 
     /**
-     * The first point of the MCBNC theta trajectory (the union after its zero-cost
-     * deletions), which the sweep before the fix never recorded. The row is
-     * "MCBNC-first"; param is "<missing>:<mean CPDAG-SHD to the inputs>", where
-     * missing=0 means the sweep ended before any positive cost, so the old
-     * trajectory already held this graph. Lets the old rows be corrected exactly
-     * under the moral protocol without repeating the sweep.
+     * References without a search: the empty graph, and the aggregation of DAGBag with a reversed arc at
+     * cost 1, as in our SHD (DAGBag), and at cost 2 (DAGBag2).
      */
-    static void runMcbncFirst(List<Dag> dags, Row row) {
-        long t = System.currentTimeMillis();
-        MinCutTreeWidthUnion mc = new MinCutTreeWidthUnion(dags, 10, 2, Double.POSITIVE_INFINITY);
-        mc.experiments_perc = true;
-        mc.stopAtFirstPoint = true;
-        mc.fusion();
-        Dag f = mc.outputExperimentDAGs.get(0);
-        double time = (System.currentTimeMillis() - t) / 1000.0;
-        Graph c = GraphTransforms.dagToCpdag(new EdgeListGraph(f));
-        double v = 0;
-        for (Dag d : dags) v += Utils.SHDundir(c, GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
-        row.emit("MCBNC-first", (mc.stoppedAtFirstPoint ? 1 : 0) + ":" + String.format(java.util.Locale.ROOT, "%.4f", v / dags.size()), f, time);
-    }
-
-    /**
-     * One theta sweep of MCBNC, selected under both protocols: by D_M (MCBNC) and
-     * by the mean CPDAG-SHD to the inputs (MCBNC@shd). Each row is charged the
-     * sweep plus its own scoring, and MCBNC@shd also the conversion of the inputs.
-     */
-    static void runMcbncBoth(List<Dag> dags, PairWeights w, Row row) {
-        long t0 = System.currentTimeMillis();
-        List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
-        CpdagShdCounts counts = new CpdagShdCounts(in);
-        double inTime = (System.currentTimeMillis() - t0) / 1000.0;
-        long t = System.currentTimeMillis();
-        MinCutTreeWidthUnion mc = new MinCutTreeWidthUnion(dags, 10, 2, Double.POSITIVE_INFINITY);
-        mc.experiments_perc = true;
-        mc.fusion();
-        double sweep = (System.currentTimeMillis() - t) / 1000.0;
-        int n = mc.outputExperimentDAGs.size();
-
-        t = System.currentTimeMillis();
-        Dag best = null; double bestVal = Double.POSITIVE_INFINITY; int bestIdx = -1;
-        for (int i = 0; i < n; i++) {
-            Dag snap = mc.outputExperimentDAGs.get(i);
-            double v = w.smhdOf(w.objectiveOfMoral(Utils.moralize(snap)));
-            if (v < bestVal) { bestVal = v; best = snap; bestIdx = i; }
+    static void runReferences(PairWeights w, Row row, double wTime) {
+        row.emit("empty", "-", new Dag(w.nodes()), 0);
+        for (int alpha = 1; alpha <= 2; alpha++) {
+            long t = System.currentTimeMillis();
+            Dag g = DagBag.build(w, alpha);
+            row.emit(alpha == 1 ? "DAGBag" : "DAGBag2", "-", g, wTime + (System.currentTimeMillis() - t) / 1000.0);
         }
-        if (best != null) row.emit("MCBNC", "snap" + bestIdx + "/" + n, best, sweep + (System.currentTimeMillis() - t) / 1000.0);
-
-        t = System.currentTimeMillis();
-        best = null; bestVal = Double.POSITIVE_INFINITY; bestIdx = -1;
-        for (int i = 0; i < n; i++) {
-            Dag snap = mc.outputExperimentDAGs.get(i);
-            double v = counts.total(GraphTransforms.dagToCpdag(new EdgeListGraph(snap)));
-            if (v < bestVal) { bestVal = v; best = snap; bestIdx = i; }
-        }
-        if (best != null) row.emit("MCBNC@shd", "snap" + bestIdx + "/" + n, best, inTime + sweep + (System.currentTimeMillis() - t) / 1000.0);
     }
 
     // -----------------------------------------------------------------------
@@ -674,7 +767,7 @@ public class JournalRun {
     /** Builds the union the way MCBNC does and stores it with its build time. */
     static void buildUnion(List<Dag> dags, PairWeights w, File f) throws Exception {
         long t = System.currentTimeMillis();
-        Dag gp = new MinCutTreeWidthUnion(dags, 10, 2, Double.POSITIVE_INFINITY).fusionUnion;
+        Dag gp = unionOf(dags);
         double seconds = (System.currentTimeMillis() - t) / 1000.0;
         f.getParentFile().mkdirs();
         File tmp = new File(f.getPath() + ".tmp");
@@ -732,40 +825,12 @@ public class JournalRun {
         climb(w, new Dag((Dag) u[0]), 1.0 / (2 * w.r()), row, "HC-gplus", wTime + (Double) u[1], null);
     }
 
-    /** MCBNC from the stored union, selected under both protocols as in runMcbncBoth. */
+    /** MCBNC from the stored union, selected under both protocols. */
     static void runMcbncFromUnion(List<Dag> dags, PairWeights w, Row row,
                                   String net, int r, int rep, String tag) throws Exception {
         Object[] u = storedUnion(w, net, r, rep, tag);
-        double tGp = (Double) u[1];
-        long t0 = System.currentTimeMillis();
-        List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
-        CpdagShdCounts counts = new CpdagShdCounts(in);
-        double inTime = (System.currentTimeMillis() - t0) / 1000.0;
         long t = System.currentTimeMillis();
-        MinCutTreeWidthUnion mc = new MinCutTreeWidthUnion(dags, new Dag((Dag) u[0]), 10, 2, Double.POSITIVE_INFINITY);
-        mc.experiments_perc = true;
-        mc.fusion();
-        double sweep = tGp + (System.currentTimeMillis() - t) / 1000.0;
-        int n = mc.outputExperimentDAGs.size();
-
-        t = System.currentTimeMillis();
-        Dag best = null; double bestVal = Double.POSITIVE_INFINITY; int bestIdx = -1;
-        for (int i = 0; i < n; i++) {
-            Dag snap = mc.outputExperimentDAGs.get(i);
-            double v = w.smhdOf(w.objectiveOfMoral(Utils.moralize(snap)));
-            if (v < bestVal) { bestVal = v; best = snap; bestIdx = i; }
-        }
-        if (best != null) row.emit("MCBNC", "snap" + bestIdx + "/" + n, best, sweep + (System.currentTimeMillis() - t) / 1000.0);
-
-        t = System.currentTimeMillis();
-        best = null; bestVal = Double.POSITIVE_INFINITY; bestIdx = -1;
-        for (int i = 0; i < n; i++) {
-            Dag snap = mc.outputExperimentDAGs.get(i);
-            double v = counts.total(GraphTransforms.dagToCpdag(new EdgeListGraph(snap)));
-            if (v < bestVal) { bestVal = v; best = snap; bestIdx = i; }
-        }
-        if (best != null) row.emit("MCBNC@shd", "snap" + bestIdx + "/" + n, best, inTime + sweep + (System.currentTimeMillis() - t) / 1000.0);
+        sweepMcbnc((Dag) u[0], dags, w, row, t, (Double) u[1]);
     }
 
     /**
@@ -776,11 +841,12 @@ public class JournalRun {
      */
     static void runGreedyEa(List<Dag> dags, PairWeights w, Row row) {
         long t = System.currentTimeMillis();
-        Dag gp = new Dag(ConsensusUnion.fusionUnion(dags));
-        int twMax = Utils.getTreeWidth(gp);
+        InputUnion union = new InputUnion(dags);
+        List<Edge> arcs = union.byFrequency();
+        int twMax = Utils.getTreeWidth(union.union());
         Dag best = null; double bestVal = Double.POSITIVE_INFINITY; int bestB = -1;
         for (int b : budgetGrid(twMax)) {
-            Dag g = ConsensusUnion.fusionUnion(dags, "MaxTreewidth", String.valueOf(b));
+            Dag g = union.greedyEa(arcs, b);
             double v = w.smhdOf(w.objectiveOfMoral(Utils.moralize(g)));
             if (v < bestVal) { bestVal = v; best = g; bestB = b; }
         }
@@ -861,7 +927,9 @@ public class JournalRun {
             times.put("HC-maj" + sfx, climbCfg(w, OrientationChooser.majoritySkeletonOriented(w), lambda, pool, TreewidthBudget.unbounded(), r, "HC-maj" + sfx, "-", wTime, hc));
             if (pool) emitBest(w, row, "HC-best-free-pool", hc, times, wTime);
             times.put("HC-medoid" + sfx, climbCfg(w, onNodes(w, med), lambda, pool, TreewidthBudget.unbounded(), r, "HC-medoid" + sfx, "-", wTime + tMed, hc));
-            emitBest(w, row, "HC-best-free3" + sfx, hc, times, wTime);
+            Object[] sel = emitBest(w, row, "HC-best-free3" + sfx, hc, times, wTime);
+            if (sfx.equals("-pool"))
+                emitWithCuts(w, row, "HC-best-free3-pool-avg", null, (String) sel[0], (Dag) sel[1], (Double) sel[2], 0, moralCriterion(w));
         }
     }
 
@@ -874,9 +942,9 @@ public class JournalRun {
     static void runRevisionTrajectory(List<Dag> dags, PairWeights w, Row row, double wTime) {
         long t0 = System.currentTimeMillis();
         List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
+        for (Dag d : dags) in.add(cpdag(d));
         CpdagShdCounts counts = new CpdagShdCounts(in);
-        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(GraphTransforms.dagToCpdag(new EdgeListGraph(g)));
+        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(cpdag(g));
         Dag med = null; double bm = Double.POSITIVE_INFINITY;
         for (Dag d : dags) { double v = shdIn.applyAsDouble(d); if (v < bm) { bm = v; med = d; } }
         double tPre = (System.currentTimeMillis() - t0) / 1000.0;
@@ -904,6 +972,7 @@ public class JournalRun {
                 if (bv[0] < bestV) { bestV = bv[0]; bestK = e.getKey(); bestG = best[0]; }
             }
             row.emit(pool ? "HC-best-free3-pool@traj" : "HC-best-free3@traj", bestK, bestG, total);
+            if (pool) emitWithCuts(w, row, "HC-best-free3-pool-avg@traj", null, bestK, bestG, total, 0, shdIn);
         }
     }
 
@@ -916,9 +985,9 @@ public class JournalRun {
     static void runAvgStart(List<Dag> dags, PairWeights w, Row row, double wTime) {
         long t0 = System.currentTimeMillis();
         List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
+        for (Dag d : dags) in.add(cpdag(d));
         CpdagShdCounts counts = new CpdagShdCounts(in);
-        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(GraphTransforms.dagToCpdag(new EdgeListGraph(g)));
+        java.util.function.ToDoubleFunction<Dag> shdIn = g -> counts.mean(cpdag(g));
         Dag medS = medoidBy(dags, shdIn);
         double tPre = (System.currentTimeMillis() - t0) / 1000.0;
         double lex = 1.0 / (2 * w.r());
@@ -985,7 +1054,7 @@ public class JournalRun {
      */
     static void runBudgetSel(List<Dag> dags, PairWeights w, Row row, double wTime, boolean pool) {
         String sfx = pool ? "-pool" : "";
-        int twMax = Utils.getTreeWidth(new Dag(ConsensusUnion.fusionUnion(dags)));
+        int twMax = Utils.getTreeWidth(unionOf(dags));
         double lex = 1.0 / (2 * w.r());
         List<Integer> grid = new ArrayList<>();
         for (int b : new int[]{2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20}) if (b < twMax) grid.add(b);
@@ -1015,33 +1084,18 @@ public class JournalRun {
             double total = -wTime * (times.size() - 1);
             for (double x : times.values()) total += x;
             row.emit("HC-best-free3" + sfx, param, hc.get(bestK), total);
+            if (pool) emitWithCuts(w, row, "HC-best-free3-pool-avg", param, null, hc.get(bestK), total, b, moralCriterion(w));
         }
     }
 
     /**
      * GES on the pooled data of the r clients of the replicate (the first
-     * sampleSize rows of each), the reference a data-free method gives up. The
-     * rows are concatenated as text and read once, so every variable keeps one
-     * category list.
+     * sampleSize rows of each), the reference a data-free method gives up.
+     * Learned beforehand, as the clients are.
      */
     static void runCentral(PairWeights w, Row row, String net, int r, int rep, int sampleSize) throws Exception {
-        File tmp = File.createTempFile("central-" + net + "-", ".csv");
-        tmp.deleteOnExit();
-        try (PrintWriter pw = new PrintWriter(new FileWriter(tmp))) {
-            for (int i = rep * r; i < (rep + 1) * r; i++) {
-                try (Scanner sc = new Scanner(Utils.openData("./res/networks/BBDD/" + net + "/" + net + "." + i + ".csv"))) {
-                    String header = sc.nextLine();
-                    if (i == rep * r) pw.println(header);
-                    for (int k = 0; k < sampleSize && sc.hasNextLine(); k++) pw.println(sc.nextLine());
-                }
-            }
-        }
-        long t = System.currentTimeMillis();
-        edu.cmu.tetrad.data.DataSet data = Utils.readData(tmp.getPath());
-        Graph g = new org.albacete.simd.algorithms.bnbuilders.GES_BNBuilder(data, true).search();
-        double time = (System.currentTimeMillis() - t) / 1000.0;
-        tmp.delete();
-        row.emit("GES-central", String.valueOf(data.getNumRows()), onNodes(w, new Dag(g)), time);
+        String[] x = ArcsToCache.read(new File("./results/Arcs-central/" + net + "_n" + sampleSize + "_r" + r + ".txt")).get(rep);
+        row.emit("GES-central", String.valueOf(r * sampleSize), ArcsToCache.dag(w.nodes(), x[4]), Double.parseDouble(x[1]));
     }
 
     // -----------------------------------------------------------------------
@@ -1053,9 +1107,9 @@ public class JournalRun {
     /** Mean CPDAG-SHD to the inputs, through the per-pair state counts. */
     static java.util.function.ToDoubleFunction<Dag> shdToInputs(List<Dag> dags) {
         List<Graph> in = new ArrayList<>();
-        for (Dag d : dags) in.add(GraphTransforms.dagToCpdag(new EdgeListGraph(d)));
+        for (Dag d : dags) in.add(cpdag(d));
         CpdagShdCounts counts = new CpdagShdCounts(in);
-        return g -> counts.mean(GraphTransforms.dagToCpdag(new EdgeListGraph(g)));
+        return g -> counts.mean(cpdag(g));
     }
 
     /** The input with the lowest crit, the first one on ties. */
@@ -1096,7 +1150,7 @@ public class JournalRun {
     }
 
     /** The moral protocol of PHC-Sel (pool P^M): three starts, the output with the lowest D_M. */
-    static void phcSelMoral(PairWeights w, List<Dag> dags, Row row, String name, double wTime) {
+    static void phcSelMoral(PairWeights w, List<Dag> dags, Row row, String suffix, double wTime) {
         double lex = 1.0 / (2 * w.r());
         long t = System.currentTimeMillis();
         Dag med = medoidMoral(w, dags);
@@ -1106,12 +1160,13 @@ public class JournalRun {
         times.put("HC-empty", climbCfg(w, new Dag(w.nodes()), lex, true, TreewidthBudget.unbounded(), null, "HC-empty", "-", wTime, hc));
         times.put("HC-maj", climbCfg(w, OrientationChooser.majoritySkeletonOriented(w), lex, true, TreewidthBudget.unbounded(), null, "HC-maj", "-", wTime, hc));
         times.put("HC-medoid", climbCfg(w, onNodes(w, med), lex, true, TreewidthBudget.unbounded(), null, "HC-medoid", "-", wTime + tMed, hc));
-        emitBest(w, row, name, hc, times, wTime);
+        Object[] sel = emitBest(w, row, "HC-best-free3-pool" + suffix, hc, times, wTime);
+        emitWithCuts(w, row, "HC-best-free3-pool-avg" + suffix, null, (String) sel[0], (Dag) sel[1], (Double) sel[2], 0, moralCriterion(w));
     }
 
-    /** The averaged network on the budget grid of runBudget, as "avgNet" with param b/tw(G+). */
+    /** The averaged network on the budget grid of runBudget, as "avgNet" and, selecting its threshold, "avgNet-sel", with param b/tw(G+). */
     static void runBudgetAvg(List<Dag> dags, PairWeights w, Row row, double wTime) {
-        int twMax = Utils.getTreeWidth(new Dag(ConsensusUnion.fusionUnion(dags)));
+        int twMax = Utils.getTreeWidth(unionOf(dags));
         List<Integer> grid = new ArrayList<>();
         for (int b : new int[]{2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 20}) if (b < twMax) grid.add(b);
         grid.add(twMax);
@@ -1119,6 +1174,9 @@ public class JournalRun {
             long t = System.currentTimeMillis();
             Dag g = new AveragedNetwork().buildBounded(w, new TreewidthBudget(b));
             row.emit("avgNet", "b" + b + "/" + twMax, g, wTime + (System.currentTimeMillis() - t) / 1000.0);
+            // every threshold under the same bound, the graph closest to the inputs
+            Object[] cut = bestCut(w, b, moralCriterion(w));
+            row.emit("avgNet-sel", "b" + b + "/" + twMax, (Dag) cut[1], wTime + (Double) cut[3]);
         }
     }
 
@@ -1129,6 +1187,10 @@ public class JournalRun {
      * gives the averaged network the selection that PHC-Sel and MCBNC have.
      */
     static void runAvgTraj(List<Dag> dags, PairWeights w, Row row, double wTime) {
+        runAvgTraj(dags, w, row, wTime, "");
+    }
+
+    static void runAvgTraj(List<Dag> dags, PairWeights w, Row row, double wTime, String suffix) {
         long t0 = System.currentTimeMillis();
         java.util.function.ToDoubleFunction<Dag> shdIn = shdToInputs(dags);
         double inTime = (System.currentTimeMillis() - t0) / 1000.0;
@@ -1149,15 +1211,15 @@ public class JournalRun {
             ts += tb + (System.currentTimeMillis() - t) / 1000.0;
             if (s < vs) { vs = s; bestS = g; ks = k; }
         }
-        row.emit("avgNet-sel", km + "/" + w.r(), bestM, wTime + tm);
-        row.emit("avgNet@traj", ks + "/" + w.r(), bestS, wTime + inTime + ts);
+        row.emit("avgNet-sel" + suffix, km + "/" + w.r(), bestM, wTime + tm);
+        row.emit("avgNet@traj" + suffix, ks + "/" + w.r(), bestS, wTime + inTime + ts);
     }
 
     /**
      * Ablation of the arc directions: the counts that order the equal-gain moves of
      * PHC and orient the averaged network are taken from the compelled arcs of the
-     * inputs' CPDAGs only. Rows: avgNet-cmp, HC-best-free3-pool-cmp (moral protocol)
-     * and HC-best-free3-pool@traj-cmp (structural protocol).
+     * inputs' CPDAGs only. Rows: avgNet-cmp, avgNet-sel-cmp, HC-best-free3-pool-cmp (moral
+     * protocol), avgNet@traj-cmp and HC-best-free3-pool@traj-cmp (structural protocol).
      */
     static void runCompelled(List<Dag> dags, PairWeights w, Row row, double wTime) {
         long t = System.currentTimeMillis();
@@ -1167,13 +1229,16 @@ public class JournalRun {
         AveragedNetwork an = new AveragedNetwork();
         Dag avg = an.build(w);
         row.emit("avgNet-cmp", String.format(Locale.US, "%.2f", an.threshold), avg, wTime + tc + (System.currentTimeMillis() - t) / 1000.0);
-        phcSelMoral(w, dags, row, "HC-best-free3-pool-cmp", wTime + tc);
+        runAvgTraj(dags, w, row, wTime + tc, "-cmp");
+        phcSelMoral(w, dags, row, "-cmp", wTime + tc);
         t = System.currentTimeMillis();
         java.util.function.ToDoubleFunction<Dag> shdIn = shdToInputs(dags);
         Dag medS = medoidBy(dags, shdIn);
         double tPre = (System.currentTimeMillis() - t) / 1000.0;
         Object[] res = traj3(w, medS, true, shdIn);
         row.emit("HC-best-free3-pool@traj-cmp", (String) res[0], (Dag) res[1], wTime + tc + tPre + (Double) res[2]);
+        emitWithCuts(w, row, "HC-best-free3-pool-avg@traj-cmp", null, (String) res[0], (Dag) res[1],
+                wTime + tc + tPre + (Double) res[2], 0, shdIn);
     }
 
     /**
@@ -1185,7 +1250,7 @@ public class JournalRun {
      * should still beat. param = "<kind>:<m>". Group corruptmc runs MCBNC instead,
      * under both protocols, on the same sets.
      */
-    static void runCorrupt(List<Dag> honest, Dag gold, Graph goldCpdag, PrintWriter out, String tag,
+    static void runCorrupt(List<Dag> honest, Dag gold, Graph goldCpdag, PrintWriter out, PrintWriter arcs, String tag,
                            String net, int r, int rep, boolean mcbnc) {
         List<Node> nodes = honest.get(0).getNodes();
         List<String[]> cfg = new ArrayList<>();
@@ -1214,9 +1279,10 @@ public class JournalRun {
             Row row = (method, p, g, time) -> {
                 out.println(pre + "," + method + "," + param + "," + metrics(w, g, gold, goldCpdag, time));
                 out.flush();
+                store(arcs, r, rep, method, param, g);
             };
             if (mcbnc) {
-                runMcbncBoth(dags, w, row);
+                runMcbnc(dags, w, row);
                 continue;
             }
             double[] acc = new double[8];
@@ -1231,7 +1297,9 @@ public class JournalRun {
             row.emit("medoid", param, medoidMoral(w, dags), wTime + (System.currentTimeMillis() - t) / 1000.0);
             t = System.currentTimeMillis();
             row.emit("avgNet", param, new AveragedNetwork().build(w), wTime + (System.currentTimeMillis() - t) / 1000.0);
-            phcSelMoral(w, dags, row, "HC-best-free3-pool", wTime);
+            runAvgTraj(dags, w, row, wTime);
+            runReferences(w, row, wTime);
+            phcSelMoral(w, dags, row, "", wTime);
             t = System.currentTimeMillis();
             java.util.function.ToDoubleFunction<Dag> shdIn = shdToInputs(dags);
             Dag medS = medoidBy(dags, shdIn);
@@ -1239,6 +1307,7 @@ public class JournalRun {
             row.emit("medoid@shd", param, medS, wTime + tPre);
             Object[] res = traj3(w, medS, true, shdIn);
             row.emit("HC-best-free3-pool@traj", param, (Dag) res[1], wTime + tPre + (Double) res[2]);
+            emitWithCuts(w, row, "HC-best-free3-pool-avg@traj", param, null, (Dag) res[1], wTime + tPre + (Double) res[2], 0, shdIn);
         }
     }
 
