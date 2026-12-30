@@ -179,6 +179,71 @@ public class mAnDE extends AbstractClassifier implements
     private transient List<mSPnDE> stackOrder;
 
     /**
+     * Where the components come from: "trees" (default, the super-parents and children found in the
+     * trees), "full" (the complete AnDE), "fs&lt;k&gt;" (the complete AnDE over the k attributes with
+     * the highest mutual information with the class), and "vote" or "tree" (the trees themselves,
+     * with the class distributions of their bags or estimated on the training data as the tables
+     * of the SPnDEs; see {@link mTree}). All but the first are control experiments.
+     */
+    private String structure = "trees";
+
+    /**
+     * How the stacked regression is checked against the average: "internal" (default) uses the
+     * posteriors held out from the parameters only; "nested" repeats the whole learning
+     * (discretisation, trees, parameters, regression) without each internal fold and compares the two
+     * combinations on it; "refit" repeats discretisation, trees and parameters without each internal
+     * fold and uses those posteriors for both the regression and the check. "clean" is "nested"
+     * without the internal check and the diagnosis: the regression is only fitted when it is kept.
+     */
+    private String stackCheck = "internal";
+
+    /** Keep the regression even if the check prefers the average, to evaluate both. */
+    private boolean diagnose = false;
+
+    /** Result of the check when {@link #diagnose} is set. */
+    private transient boolean stackChosen;
+
+    /** "average" or "stack" to force one combination when {@link #diagnose} is set. */
+    private transient String forced;
+
+    /**
+     * Cases of the training data classified right by the average and by the regression in the
+     * internal check and in the nested one (-1 when not computed).
+     */
+    public transient int[] checkHits = {-1, -1, -1, -1};
+
+    /** Attributes with more than one value after the discretisation of the last training data. */
+    public transient int nonConstant;
+
+    /** Seed of the random children of {@link #ablateChildren}. */
+    private int ablationSeed = 0;
+
+    /** Original training data, kept while learning when {@link #stackCheck} needs them. */
+    private transient Instances raw;
+
+    public void setStructure(String structure) {
+        this.structure = structure;
+    }
+
+    public void setStackCheck(String stackCheck) {
+        this.stackCheck = stackCheck;
+        this.diagnose = stackCheck.equals("nested") || stackCheck.equals("refit");
+    }
+
+    public void setForced(String forced) {
+        this.forced = forced;
+    }
+
+    public void setAblationSeed(int ablationSeed) {
+        this.ablationSeed = ablationSeed;
+    }
+
+    /** Whether the last model combines its components with the regression. */
+    public boolean isStacked() {
+        return stackModel != null && (!diagnose || stackChosen);
+    }
+
+    /**
      * The discretisation filter.
      */
     protected weka.filters.supervised.attribute.Discretize discretizer = null;
@@ -278,20 +343,77 @@ public class mAnDE extends AbstractClassifier implements
      */
     @Override
     public void buildClassifier(Instances instances) throws Exception {
-        checkData(instances);
+        modeNB = false;
+        stackModel = null;
+        stackChosen = false;
+        forced = null;
+        checkHits = new int[] {-1, -1, -1, -1};
 
-        buildTrees();
+        checkData(instances);
+        raw = stackCheck.equals("internal") ? null : instances;
+        nonConstant = splitCandidates(data, true).length;
+
+        if (structure.startsWith("f")) {
+            fixedStructure();
+        } else {
+            buildTrees();
+        }
 
         ablateChildren();
 
         calculateTables_mSPnDEs();
+        raw = null;
+    }
+
+    /** The complete AnDE over all the attributes ("full") or the k best ranked ("fs&lt;k&gt;"). */
+    private void fixedStructure() {
+        mSPnDEs = new ConcurrentHashMap<>();
+        int[] atts = splitCandidates(data, false);
+        if (structure.startsWith("fs")) {
+            int k = Math.min(Integer.parseInt(structure.substring(2)), atts.length);
+            Integer[] ranked = new Integer[atts.length];
+            double[] mi = new double[data.numAttributes()];
+            for (int i = 0; i < atts.length; i++) {
+                ranked[i] = atts[i];
+                mi[atts[i]] = data.attribute(atts[i]).numValues() > 1 ? classMutualInformation(atts[i]) : 0;
+            }
+            Arrays.sort(ranked, (a, b) -> Double.compare(mi[b], mi[a]));
+            atts = new int[k];
+            for (int i = 0; i < k; i++) {
+                atts[i] = ranked[i];
+            }
+            Arrays.sort(atts);
+        }
+        List<Integer> all = new ArrayList<>();
+        for (int a : atts) {
+            all.add(a);
+        }
+        for (int i = 0; i < atts.length; i++) {
+            if (n == 1) {
+                mSP1DE h = new mSP1DE(atts[i]);
+                h.moreChildren(all);
+                mSPnDEs.put(atts[i], h);
+            } else {
+                for (int j = i + 1; j < atts.length; j++) {
+                    mSP2DE h = new mSP2DE(atts[i], atts[j]);
+                    for (int a : atts) {
+                        if (a != atts[i] && a != atts[j]) {
+                            h.moreChildren(a);
+                        }
+                    }
+                    mSPnDEs.put((((long) atts[i]) << 32) | (atts[j] & 0xffffffffL), h);
+                }
+            }
+        }
     }
 
     /**
      * Ablation of the child sets (n = 1 only): "none" keeps the variables adjacent in the trees,
      * "random" gives each component the same number of children drawn at random among the
      * non-constant attributes, and "mi" the same number of children taken from the top of the
-     * ranking of the attributes by their mutual information with the class.
+     * ranking of the attributes by their mutual information with the class. "split" draws them at
+     * random among the variables that split some node of the trees, and "cmi" takes those with the
+     * highest mutual information with the class given the super-parent.
      */
     private String childAblation = "none";
 
@@ -311,6 +433,27 @@ public class mAnDE extends AbstractClassifier implements
             double[] mi = new double[data.numAttributes()];
             for (int j : cand) mi[j] = classMutualInformation(j);
             Arrays.sort(ranked, (a, b) -> Double.compare(mi[b], mi[a]));
+        } else if (childAblation.equals("split")) {
+            cand = mSPnDEs.keySet().stream().mapToInt(k -> (Integer) k).sorted().toArray();
+        } else if (childAblation.equals("cmi")) {
+            for (int j : cand) column(j);
+            column(data.classIndex());
+            final int[] candidates = cand;
+            mSPnDEs.entrySet().parallelStream().forEach(e -> {
+                int xi = (Integer) e.getKey();
+                java.util.Set<Integer> children = e.getValue().getChildren();
+                int k = Math.min(children.size(), candidates.length - 1);
+                children.clear();
+                double[] score = new double[data.numAttributes()];
+                Integer[] order = new Integer[candidates.length];
+                for (int i = 0; i < candidates.length; i++) {
+                    order[i] = candidates[i];
+                    score[candidates[i]] = candidates[i] == xi ? -1 : conditionalMutualInformation(candidates[i], xi);
+                }
+                Arrays.sort(order, (a, b) -> Double.compare(score[b], score[a]));
+                for (int i = 0; i < k; i++) children.add(order[i]);
+            });
+            return;
         } else if (!childAblation.equals("random")) {
             throw new IllegalArgumentException("Unknown child ablation: " + childAblation);
         }
@@ -326,7 +469,7 @@ public class mAnDE extends AbstractClassifier implements
             } else {
                 // Partial Fisher-Yates over the candidates, seeded by the super-parent
                 int[] pool = cand.clone();
-                java.util.Random rnd = new java.util.Random(1000003L * xi + numInstances);
+                java.util.Random rnd = new java.util.Random(1000003L * xi + numInstances + 7919L * 7919L * ablationSeed);
                 int filled = 0;
                 for (int j = 0; j < pool.length && filled < k; j++) {
                     int r = j + rnd.nextInt(pool.length - j);
@@ -335,6 +478,39 @@ public class mAnDE extends AbstractClassifier implements
                 }
             }
         }
+    }
+
+    /** I(X_j; C | X_i) on the discretised training data. */
+    private double conditionalMutualInformation(int j, int i) {
+        int[] xj = column(j);
+        int[] xi = column(i);
+        int[] c = column(data.classIndex());
+        int vj = Math.max(1, data.attribute(j).numValues());
+        int vi = Math.max(1, data.attribute(i).numValues());
+        int vc = data.classAttribute().numValues();
+        double[] joint = new double[vi * vj * vc];
+        double[] pj = new double[vi * vj];
+        double[] pc = new double[vi * vc];
+        double[] p = new double[vi];
+        int m = c.length;
+        for (int r = 0; r < m; r++) {
+            joint[(xi[r] * vj + xj[r]) * vc + c[r]]++;
+            pj[xi[r] * vj + xj[r]]++;
+            pc[xi[r] * vc + c[r]]++;
+            p[xi[r]]++;
+        }
+        double mi = 0;
+        for (int s = 0; s < vi; s++) {
+            for (int a = 0; a < vj; a++) {
+                for (int b = 0; b < vc; b++) {
+                    double q = joint[(s * vj + a) * vc + b];
+                    if (q > 0) {
+                        mi += q / m * Math.log(q * p[s] / (pj[s * vj + a] * pc[s * vc + b]));
+                    }
+                }
+            }
+        }
+        return mi;
     }
 
     /** I(X_j; C) on the discretised training data. */
@@ -391,7 +567,7 @@ public class mAnDE extends AbstractClassifier implements
             return nb.distributionForInstance(gaussNB ? instance : instance_d);
         }
 
-        if (stackModel != null) {
+        if (stackModel != null && (forced != null ? forced.equals("stack") : isStacked())) {
             double[] estimates = new double[stackModel.getNrClass()];
             de.bwaldvogel.liblinear.Linear.predictProbability(stackModel,
                     de.bwaldvogel.liblinear.DenseL2LR.toFeatures(stackFeatures(stackOrder, nb, instance_d, gaussNB ? instance : instance_d)),
@@ -636,6 +812,12 @@ public class mAnDE extends AbstractClassifier implements
                         }
                         baggedTrees = bagging.getClassifiers();
                     }
+                    if (structure.equals("vote") || structure.equals("tree")) {
+                        for (int i = 0; i < baggedTrees.length; i++) {
+                            mSPnDEs.put(i, ((RandomTree2) baggedTrees[i]).toComponent(data.numClasses(), structure.equals("tree")));
+                        }
+                        return;
+                    }
                     if (n == 1) {
                         for (Classifier c : baggedTrees) {
                             ((RandomTree2) c).toSP1DE(mSPnDEs);
@@ -751,7 +933,23 @@ public class mAnDE extends AbstractClassifier implements
             boolean alreadyBuilt = mSPnDEs.values().stream().allMatch(mSPnDE::hasProbTables);
             if (stacking && !alreadyBuilt) {
                 try {
-                    fitStack();
+                    if (stackCheck.equals("clean")) {
+                        nestedCheck();
+                        if (stackChosen) {
+                            String rule = stack;
+                            stack = stack.replace("auto", "");
+                            try {
+                                fitStack();
+                            } finally {
+                                stack = rule;
+                            }
+                        }
+                    } else {
+                        fitStack();
+                        if (stackCheck.equals("nested")) {
+                            nestedCheck();
+                        }
+                    }
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -801,24 +999,19 @@ public class mAnDE extends AbstractClassifier implements
         boolean gaussNB = continuous && !cgNBDiscretized;
         stackOrder = new ArrayList<>(mSPnDEs.values());
 
-        // Stratified folds: instances of each class are dealt out in turn.
-        int[] fold = new int[m];
-        int[] dealt = new int[classNumValues];
-        List<Integer> order = new ArrayList<>();
-        for (int i = 0; i < m; i++) order.add(i);
-        java.util.Collections.shuffle(order, new java.util.Random(1));
-        for (int i : order) {
-            int c = (int) full.get(i).classValue();
-            fold[i] = dealt[c]++ % STACK_FOLDS;
-        }
+        int[] fold = stackFolds(full);
 
-        boolean useFloat = STACK_FLOAT && !stack.startsWith("l1");
+        boolean useFloat = STACK_FLOAT && !stack.startsWith("l1") && !diagnose;
         double[][] x = new double[m][];
         float[][] xf = useFloat ? new float[m][] : null;
         int floatAverageHits = 0;
         double[] labels = new double[m];
         try {
             for (int f = 0; f < STACK_FOLDS; f++) {
+                if (stackCheck.equals("refit")) {
+                    refitFeatures(f, fold, x, labels);
+                    continue;
+                }
                 Instances train = new Instances(full, m);
                 Instances trainOriginal = fullOriginal == null ? null : new Instances(fullOriginal, m);
                 for (int i = 0; i < m; i++) {
@@ -903,13 +1096,120 @@ public class mAnDE extends AbstractClassifier implements
             for (int i = 0; i < m; i++) {
                 if (predicted[i] == labels[i]) stackHits++;
             }
-            if (stackHits <= averageHits) {
+            checkHits[0] = averageHits;
+            checkHits[1] = stackHits;
+            stackChosen = stackHits > averageHits;
+            if (!stackChosen && !diagnose) {
                 stackModel = null;
                 return;
             }
         }
         stackModel = l1 ? de.bwaldvogel.liblinear.Linear.train(problem, parameter)
                 : de.bwaldvogel.liblinear.DenseL2LR.train(x, labels, 1, parameter);
+    }
+
+    /** Stratified internal folds: instances of each class are dealt out in turn. */
+    private int[] stackFolds(Instances full) {
+        int m = full.numInstances();
+        int[] fold = new int[m];
+        int[] dealt = new int[full.numClasses()];
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < m; i++) order.add(i);
+        java.util.Collections.shuffle(order, new java.util.Random(1));
+        for (int i : order) {
+            int c = (int) full.get(i).classValue();
+            fold[i] = dealt[c]++ % STACK_FOLDS;
+        }
+        return fold;
+    }
+
+    /** A model with this configuration learnt from scratch on the original data without fold f. */
+    private mAnDE learnWithout(int f, int[] fold, String stack) throws Exception {
+        Instances train = new Instances(raw, raw.numInstances());
+        for (int i = 0; i < fold.length; i++) {
+            if (fold[i] != f) train.add(raw.get(i));
+        }
+        mAnDE sub = new mAnDE();
+        sub.n = n;
+        sub.nTrees = nTrees;
+        sub.bagSize = bagSize;
+        sub.ensemble = ensemble;
+        sub.addNB = addNB;
+        sub.continuous = continuous;
+        sub.cgPriorVarDof = cgPriorVarDof;
+        sub.cgNBDiscretized = cgNBDiscretized;
+        sub.structure = structure;
+        sub.stack = stack;
+        sub.stackC = stackC;
+        sub.buildClassifier(train);
+        return sub;
+    }
+
+    /**
+     * Decides between the average and the regression on internal folds left out of the whole
+     * learning, supervised discretisation and trees included.
+     */
+    private void nestedCheck() throws Exception {
+        int[] fold = stackFolds(raw);
+        int averageHits = 0;
+        int stackHits = 0;
+        for (int f = 0; f < STACK_FOLDS; f++) {
+            // diagnose is off in the copy, so its regression ("l2", no check) is always used
+            // unless the average is forced
+            mAnDE sub = learnWithout(f, fold, stack.replace("auto", ""));
+            for (int i = 0; i < fold.length; i++) {
+                if (fold[i] != f) continue;
+                Instance inst = raw.get(i);
+                int label = (int) inst.classValue();
+                sub.setForced("average");
+                if (Utils.maxIndex(sub.distributionForInstance(inst)) == label) averageHits++;
+                sub.setForced("stack");
+                if (Utils.maxIndex(sub.distributionForInstance(inst)) == label) stackHits++;
+            }
+        }
+        checkHits[2] = averageHits;
+        checkHits[3] = stackHits;
+        stackChosen = stackHits > averageHits;
+    }
+
+    /**
+     * Regression inputs of the cases of fold f from a model learnt from scratch without them. A
+     * component of this model that the trees of that one do not have gives the class prior.
+     */
+    private void refitFeatures(int f, int[] fold, double[][] x, double[] labels) throws Exception {
+        mAnDE sub = learnWithout(f, fold, "none");
+        List<Object> keys = new ArrayList<>(mSPnDEs.keySet());
+        double[] prior = new double[classNumValues];
+        Arrays.fill(prior, 1);
+        for (int i = 0; i < fold.length; i++) {
+            if (fold[i] != f) prior[(int) raw.get(i).classValue()]++;
+        }
+        Utils.normalize(prior);
+        boolean gaussNB = continuous && !cgNBDiscretized;
+        for (int i = 0; i < fold.length; i++) {
+            if (fold[i] != f) continue;
+            Instance inst = raw.get(i);
+            sub.discretizer.input(inst);
+            Instance discretized = sub.discretizer.output();
+            if (continuous) sub.currentNumericInstance = inst;
+            double[] row = new double[(keys.size() + 1) * classNumValues + 1];
+            int index = 0;
+            for (int e = 0; e <= keys.size(); e++) {
+                double[] p;
+                if (e == keys.size()) {
+                    p = sub.nb.distributionForInstance(gaussNB ? inst : discretized);
+                } else {
+                    mSPnDE h = sub.mSPnDEs.get(keys.get(e));
+                    p = h == null ? prior : h.probsForInstance(discretized, sub);
+                }
+                for (int c = 0; c < classNumValues; c++) {
+                    row[index++] = Math.log(Double.isNaN(p[c]) ? STACK_FLOOR : Math.max(p[c], STACK_FLOOR));
+                }
+            }
+            row[index] = 1;
+            x[i] = row;
+            labels[i] = inst.classValue();
+        }
     }
 
     /**

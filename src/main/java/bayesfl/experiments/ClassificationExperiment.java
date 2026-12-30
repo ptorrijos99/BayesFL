@@ -25,6 +25,9 @@ import static bayesfl.experiments.utils.ExperimentUtils.readParametersFromArgs;
 public class ClassificationExperiment {
     public static String PATH = "./";
 
+    private static int foldFrom = 0;
+    private static int foldTo = Integer.MAX_VALUE;
+
     public static void main(String[] args) {
         String[] parameters = readParametersFromArgs(args);
 
@@ -38,6 +41,12 @@ public class ClassificationExperiment {
         int nTrees       = Integer.parseInt(parameters[7]);
         // Optional: run only the first maxFolds folds (timing runs), written to results/timing/
         int maxFolds     = parameters.length > 8 ? Integer.parseInt(parameters[8]) : Integer.MAX_VALUE;
+        // Optional "from:to": run only those folds (to excluded), written to a file of their own
+        if (parameters.length > 9) {
+            String[] range = parameters[9].split(":");
+            foldFrom = Integer.parseInt(range[0]);
+            foldTo = Integer.parseInt(range[1]);
+        }
 
         try {
             experimentBaseline(folder, bbdd, nClients, seed, folds, nBins, algorithm, nTrees, maxFolds);
@@ -53,7 +62,8 @@ public class ClassificationExperiment {
     public static void experimentBaseline(String folder, String bbdd, int nClients, int seed, int nFolds, int nBins, String algorithm, int nTrees, int maxFolds) throws Exception {
         String bbddPath = PATH + "res/classification/" + folder + "/" + bbdd + ".arff";
         String resultsDir = maxFolds == Integer.MAX_VALUE ? "results/baseline/" : "results/timing/";
-        String completePath = PATH + resultsDir + bbdd + "_" + algorithm + "_" + nBins + "_" + nTrees + "_" + nFolds + "_" + nClients + "_" + seed + ".csv";
+        String completePath = PATH + resultsDir + bbdd + "_" + algorithm + "_" + nBins + "_" + nTrees + "_" + nFolds + "_" + nClients + "_" + seed
+                + (foldTo == Integer.MAX_VALUE ? "" : "_f" + foldFrom) + ".csv";
         String header = "bbdd,id,cv,algorithm,bins,seed,nTrees,nClients,iteration,instances,threads,trAcc,trPr,trRc,trF1,trTime,teAcc,tePr,teRc,teF1,teTime,time\n";
 
         int threads = Runtime.getRuntime().availableProcessors();
@@ -226,8 +236,14 @@ public class ClassificationExperiment {
         // regression beats the average in an internal cross-validation).
         // An optional "-B<b>" sets the bag size of the trees to b% of the training data (default 100).
         // An optional "-chRand" or "-chMI" replaces the children of each component (n = 1) by as many
-        // random attributes or attributes with the highest mutual information with the class (ablation).
-        java.util.regex.Matcher mini = java.util.regex.Pattern.compile("Mini([12])(-G)?(-[SA][12])?(-C[0-9.]+)?(-B[0-9.]+)?(-ch(?:Rand|MI))?").matcher(algorithm);
+        // random attributes or attributes with the highest mutual information with the class (ablation);
+        // "-chRandS" and "-chSplit" draw them with the seed of the repetition, the second among the
+        // variables that split some node, and "-chCMI" ranks them given the super-parent.
+        // "-N1"/"-N2" and "-R1"/"-R2" are "-A1"/"-A2" with a clean internal validation (see
+        // mAnDE.stackCheck). "-St" is the stacked model of the paper: "-N2" without the diagnosis. A last "-vote", "-voteNB", "-tree", "-full" or "-fs<k>" changes the
+        // components (see mAnDE.structure): the vote of the trees alone or with the NB term, the trees
+        // with leaves estimated as the tables, or the AnDE over all or over k selected attributes.
+        java.util.regex.Matcher mini = java.util.regex.Pattern.compile("Mini([12])(-G)?(-[SANR][12]|-St)?(-C[0-9.]+)?(-B[0-9.]+)?(-ch(?:RandS|Rand|MI|Split|CMI))?(-(?:voteNB|vote|tree|full|fs[0-9]+))?").matcher(algorithm);
         if (mini.matches()) {
             org.albacete.simd.mAnDE.mAnDE m = new org.albacete.simd.mAnDE.mAnDE();
             m.setN(Integer.parseInt(mini.group(1)));
@@ -240,10 +256,54 @@ public class ClassificationExperiment {
                 m.setCgPriorVarDof(3.0);
                 m.setCgNBDiscretized(true);
             }
-            if (mini.group(3) != null) m.setStack((mini.group(3).endsWith("1") ? "l1" : "l2") + (mini.group(3).startsWith("-A") ? "auto" : ""));
+            if (mini.group(3) != null) m.setStack((mini.group(3).endsWith("1") ? "l1" : "l2") + (mini.group(3).matches("-S[12]") ? "" : "auto"));
+            if ("-St".equals(mini.group(3))) m.setStackCheck("clean");
+            if (mini.group(3) != null && mini.group(3).startsWith("-N")) m.setStackCheck("nested");
+            if (mini.group(3) != null && mini.group(3).startsWith("-R")) m.setStackCheck("refit");
             if (mini.group(4) != null) m.setStackC(Double.parseDouble(mini.group(4).substring(2)));
-            if (mini.group(6) != null) m.setChildAblation(mini.group(6).equals("-chMI") ? "mi" : "random");
+            if (mini.group(6) != null) m.setChildAblation(switch (mini.group(6)) {
+                case "-chMI" -> "mi";
+                case "-chCMI" -> "cmi";
+                case "-chSplit" -> "split";
+                default -> "random";
+            });
+            if ("-chSplit".equals(mini.group(6)) || "-chRandS".equals(mini.group(6))) m.setAblationSeed(seed);
+            if (mini.group(7) != null) {
+                m.setStructure(mini.group(7).equals("-voteNB") ? "vote" : mini.group(7).substring(1));
+                if (mini.group(7).equals("-vote")) m.setAddNB(0);
+            }
             classifier = m;
+        }
+
+        // Random forest with sqrt(d) ("RFsqrt") or 10% ("RF10p") of the attributes as candidates in each
+        // node, and bagging of the unpruned trees MiniAnDE grows ("BagRT"); "-Dis" discretizes the data
+        // and "-NC" also removes the attributes left with a single value.
+        java.util.regex.Matcher forest = java.util.regex.Pattern.compile("(RFsqrt|RF10p|BagRT)(-NC)?(-Dis)?").matcher(algorithm);
+        if (forest.matches()) {
+            Bagging trees;
+            if (forest.group(1).equals("BagRT")) {
+                trees = new Bagging();
+                trees.setOptions(options);
+                weka.classifiers.trees.RandomTree tree = new weka.classifiers.trees.RandomTree();
+                tree.setKValue(Integer.MAX_VALUE);   // Every attribute; RandomTree caps it
+                trees.setClassifier(tree);
+            } else {
+                trees = new bayesfl.experiments.utils.FractionForest(forest.group(1).equals("RF10p") ? 0.1 : 0);
+                trees.setOptions(options);
+            }
+            trees.setNumIterations(nTrees);
+            classifier = trees;
+            if (forest.group(3) != null) {
+                Filter first = filter;
+                if (forest.group(2) != null) {
+                    weka.filters.MultiFilter pipeline = new weka.filters.MultiFilter();
+                    pipeline.setFilters(new Filter[] {filter, new weka.filters.unsupervised.attribute.RemoveUseless()});
+                    first = pipeline;
+                }
+                classifier = new FilteredClassifier();
+                ((FilteredClassifier) classifier).setFilter(first);
+                ((FilteredClassifier) classifier).setClassifier(trees);
+            }
         }
 
         // "FS<k>-NB", "FS<k>-A1DE", "FS<k>-A2DE", "FS<k>-TAN": discretize, keep the k attributes with the
@@ -297,7 +357,7 @@ public class ClassificationExperiment {
         java.util.Set<String> done = completedPairs(completePath);
 
         // Repetitions of cross-validation
-        for (int cv = 0; cv < actualFolds; cv++) {
+        for (int cv = foldFrom; cv < Math.min(actualFolds, foldTo); cv++) {
             for (int i = 0; i < nClients; i++) {
                 if (done.contains(cv + ":" + i)) continue;
                 // Divide data in train and test
@@ -331,6 +391,25 @@ public class ClassificationExperiment {
                 System.out.println(results);
 
                 ExperimentUtils.saveExperiment(completePath, header, results);
+
+                // Clean check of the stacking: what each check chose and how each combination does
+                if (classifier instanceof org.albacete.simd.mAnDE.mAnDE m && algorithm.matches("Mini.*-[NR][12].*")) {
+                    double[] acc = new double[2];
+                    boolean chosen = m.isStacked();
+                    for (int c = 0; c < 2; c++) {
+                        m.setForced(c == 0 ? "average" : "stack");
+                        for (weka.core.Instance inst : test) {
+                            if (weka.core.Utils.maxIndex(m.distributionForInstance(inst)) == (int) inst.classValue()) acc[c]++;
+                        }
+                        acc[c] /= test.numInstances();
+                    }
+                    m.setForced(null);
+                    ExperimentUtils.saveExperiment(completePath.replace("results/", "results/diag_"),
+                            "bbdd,cv,algorithm,seed,instances,nonConstant,components,intAvg,intStack,cleanAvg,cleanStack,chosen,teAvg,teStack\n",
+                            bbdd + "," + cv + "," + algorithm + "," + seed + "," + train.numInstances() + "," + m.nonConstant + ","
+                                    + m.mSPnDEs.size() + "," + m.checkHits[0] + "," + m.checkHits[1] + "," + m.checkHits[2] + ","
+                                    + m.checkHits[3] + "," + (chosen ? 1 : 0) + "," + acc[0] + "," + acc[1] + "\n");
+                }
             }
         }
     }

@@ -688,6 +688,47 @@ public class RandomTree2 extends RandomTree {
         }
     }
 
+    /**
+     * The tree as a component by itself (see {@link org.albacete.simd.mAnDE.mTree}); nominal
+     * splits only.
+     *
+     * @param refit whether its leaves are estimated again on the data of the model
+     */
+    public org.albacete.simd.mAnDE.mTree toComponent(int numClasses, boolean refit) {
+        java.util.ArrayList<Tree> nodes = new java.util.ArrayList<>();
+        java.util.ArrayList<double[]> dist = new java.util.ArrayList<>();
+        java.util.ArrayList<int[]> next = new java.util.ArrayList<>();
+        nodes.add(m_Tree);
+        dist.add(null);
+        // Breadth first: the successors of node i are appended when i is visited
+        for (int i = 0; i < nodes.size(); i++) {
+            Tree node = nodes.get(i);
+            double[] p = dist.get(i);
+            if (node.m_ClassDistribution != null && Utils.sum(node.m_ClassDistribution) > 0) {
+                p = node.m_ClassDistribution.clone();
+                Utils.normalize(p);
+            } else if (p == null) {
+                p = new double[numClasses];
+                Arrays.fill(p, 1.0 / numClasses);
+            }
+            dist.set(i, p);
+            int[] succ = new int[node.m_Attribute < 0 ? 0 : node.m_Successors.length];
+            for (int k = 0; k < succ.length; k++) {
+                succ[k] = nodes.size();
+                nodes.add(node.m_Successors[k]);
+                dist.add(p);
+            }
+            next.add(succ);
+        }
+        int[] att = new int[nodes.size()];
+        double[][] prop = new double[nodes.size()][];
+        for (int i = 0; i < att.length; i++) {
+            att[i] = nodes.get(i).m_Attribute;
+            prop[i] = nodes.get(i).m_Prop;
+        }
+        return new org.albacete.simd.mAnDE.mTree(att, next.toArray(new int[0][]), prop, dist.toArray(new double[0][]), refit);
+    }
+
     public void toSP1DE(ConcurrentHashMap<Object, mSPnDE> mSPnDEs) {
         // If the tree is empty, return
         if (m_Tree.m_Attribute == -1) {
@@ -731,6 +772,11 @@ public class RandomTree2 extends RandomTree {
      */
     public HashMap<Integer, NodeInt> toSP2DE() {
         HashMap<Integer, NodeInt> nodes = new HashMap<>();
+
+        // If the tree is empty, return
+        if (m_Tree.m_Attribute == -1) {
+            return nodes;
+        }
 
         // Trees to be explored
         LinkedList<Tree> tbExplored = new LinkedList<>();
